@@ -1,0 +1,820 @@
+--- a/model/model.py
++++ b/model/model.py
+@@ -12,7 +12,7 @@
+ import sys
+ from fractions import Fraction
+ from functools import lru_cache
+-from math import ceil, comb, exp, floor, lgamma, log, log1p, log2
++from math import ceil, comb, exp, floor, lgamma, log, log1p, log2, sqrt
+ 
+ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+ sys.path.insert(0, os.path.join(ROOT, 'third_party'))
+@@ -428,26 +428,77 @@
+     return counts[e] if 0 <= e < len(counts) else 0
+ 
+ 
+-def bgs_fts_metrics(h, K, L, r, b, u, c, E, delta):
++def bgs_code_weight(c, e, weights=None):
++    """Total integer weight of the constant-sum code under optional BGS-1
++    rational tilting weights[j] >= 1: sum_{x} prod_j weights[j]**x_j.
++    Equals bgs_code_size(c, e) when weights is None."""
++    if weights is None:
++        return bgs_code_size(c, e)
++    assert len(weights) == len(c) and all(w >= 1 for w in weights)
++    if any(cap < 0 for cap in c):
++        return 0
++    counts = [1]
++    for cap, wt in zip(c, weights):
++        nxt = [0] * (len(counts) + cap)
++        pows = [wt**x for x in range(cap + 1)]
++        for s, n in enumerate(counts):
++            if n:
++                for x, pw in enumerate(pows):
++                    nxt[s + x] += n * pw
++        counts = nxt
++    return counts[e] if 0 <= e < len(counts) else 0
++
++
++def _bgs_total_words(K, r, c, E, weights=None, cb=None, Eb=0, cu=None, Eu=0, couple=1):
++    """Exact total codeword weight per encoding across K coordinates, supporting
++    optional BGS-1 tilting (weights), BGS-2P top-tree product guards (cb/Eb,
++    cu/Eu), and BGS-5 pairwise layer coupling (couple=2)."""
++    assert couple in (1, 2)
++    W_bot = bgs_code_weight(c, E, weights)
++    if couple == 2:
++        w2 = (list(weights) + list(weights)) if weights is not None else None
++        W_pair = bgs_code_weight(list(c) + list(c), 2 * E, w2)
++        W_layers = W_pair**(r // 2) * (W_bot if r % 2 else 1)
++    else:
++        W_layers = W_bot**r
++    W_b = bgs_code_size(cb, Eb) if (cb is not None and Eb > 0) else 1
++    W_u = bgs_code_size(cu, Eu) if (cu is not None and Eu > 0) else 1
++    return (W_b * W_u * W_layers)**K
++
++
++def bgs_fts_metrics(h, K, L, r, b, u, c, E, delta, *,
++                    weights=None, cb=None, Eb=0, cu=None, Eu=0, couple=1):
+     """Size (bytes) and signing and verification compressions of the BGS-CC
+-    signature of one parameter set; its height h only decides how many blocks
+-    the encoder reads."""
++    signature of one parameter set (with optional BGS-1 weights, BGS-2P top-tree
++    guards cb/Eb and cu/Eu, and BGS-5 pairwise coupling couple=2); its height h
++    only decides how many blocks the encoder reads."""
+     assert len(c) == L + 1 and 0 <= E <= sum(c) and 1 <= delta <= 2**32
++    use_b = cb is not None and Eb > 0
++    use_u = cu is not None and Eu > 0
++    if use_b:
++        assert len(cb) == b and 0 < Eb <= sum(cb)
++    if use_u:
++        assert len(cu) == u and 0 < Eu <= sum(cu)
+     t, B, O = 2**L, 2**b, 2**u
+-    words = bgs_code_size(c, E)**(r * K)        # codeword choices of one encoding
++    words = _bgs_total_words(K, r, c, E, weights=weights,
++                             cb=cb, Eb=Eb, cu=cu, Eu=Eu, couple=couple)
+     e_bits = (words - 1).bit_length()           # ceil(log2 words)
+     blocks = -(-(32 + h + K * (b + u + r * L) + e_bits) // (8 * N))
+     # one owner tree: t sources, their guard chains and leaves, the edge chains
+     # and the t - 1 nodes
+     owner = t * (c[L] + 3) + sum(2**(d + 1) * c[d] for d in range(L)) - 1
+-    graph = K * B * ((O + (r - 1) * t) * owner + O) - 1
++    u_guard = sum(2**(d + 1) * cu[d] for d in range(u)) if use_u else 0
++    b_guard = sum(2**(d + 1) * cb[d] for d in range(b)) if use_b else 0
++    graph = K * (B * ((O + (r - 1) * t) * owner + u_guard + O) + b_guard) - 1
+     # encoder blocks until a counter passes: one per attempt, the other
+     # blocks - 1 for the attempts below the threshold
+     search = ceil(Fraction(2**e_bits * (2**32 + (blocks - 1) * delta), delta * words))
++    sv_b = (Eb + sum(cb)) if use_b else 0
++    sv_u = (Eu + sum(cu)) if use_u else 0
+     return {
+         'size': 4 + N * K * (b + u + r * (L + 1)),
+         'sg': graph + search,
+-        'sv': blocks + K * (b + u + r * (E + sum(c[:L]) + L + 1)) + K - 1,
++        'sv': blocks + K * (b + sv_b + u + sv_u + r * (E + sum(c[:L]) + L + 1)) + K - 1,
+     }
+ 
+ 
+@@ -476,10 +527,10 @@
+     return {'size': size, 'kg': merkle, 'sg': sg, 'sv': sv, 'sv_worst': sv_worst}
+ 
+ 
+-def bgs_metrics(scheme, h, d, w, K, L, r, b, u, c, E, delta):
++def bgs_metrics(scheme, h, d, w, K, L, r, b, u, c, E, delta, **kwargs):
+     """Size and costs of BGS-CC under a hypertree: the two parts add up."""
+     ht = hypertree_metrics(h, d, w, SWN[w] if BGS_SCHEMES[scheme] else 0)
+-    fts = bgs_fts_metrics(h, K, L, r, b, u, c, E, delta)
++    fts = bgs_fts_metrics(h, K, L, r, b, u, c, E, delta, **kwargs)
+     m = {k: ht[k] + fts[k] for k in ('size', 'sg', 'sv')}
+     m.update(kg=ht['kg'], sv_worst=ht['sv_worst'] + fts['sv'])
+     m.update(cpb=m['sv'] / m['size'], cpb_worst=m['sv_worst'] / m['size'])
+@@ -617,12 +668,53 @@
+ # BGS-CC coverage (docs/model.md, BGS-CC security), in floats. The local
+ # table is exact; everything after it is a sum of non-negative terms.
+ 
+-def _bgs_local(c, E, m_cut):
+-    """f[m][v], eqs. (21)-(24) of the paper: the probability that the openings
+-    a target needs in one owner tree are covered by m signatures that visit
+-    the tree, v of them at the target's leaf."""
++def _bgs_local(c, E, m_cut, weights=None):
++    """f[m][v], eqs. (21)-(24) of the paper (extended to optional BGS-1 integer
++    tilting weights): the probability that the openings a target needs in one
++    owner tree are covered by m signatures that visit the tree, v of them at
++    the target's leaf. Uses exact Left/Right polynomial DP split in Python int."""
+     L = len(c) - 1
+     k = L + 1
++    w_vec = [1] * k if weights is None else list(weights)
++    assert len(w_vec) == k and all(w >= 1 for w in w_vec)
++    if sum(c) == 0 or E == 0:
++        f = [[0.0] * (m_cut + 1) for _ in range(m_cut + 1)]
++        for m in range(1, m_cut + 1):
++            for v in range(1, m + 1):
++                f[m][v] = 1.0
++        return f
++
++    pw = [[w_vec[j]**x for x in range(c[j] + 1)] for j in range(k)]
++    mid = k // 2
++
++    def half_poly(bounds, offset):
++        dp = [0] * (E + 1)
++        dp[0] = 1
++        for i, cap in enumerate(bounds):
++            if cap < 0:
++                return None
++            p = pw[offset + i]
++            nxt = [0] * (E + 1)
++            for s, val in enumerate(dp):
++                if val:
++                    for x in range(min(cap, E - s) + 1):
++                        nxt[s + x] += val * p[x]
++            dp = nxt
++        return dp
++
++    dpL_cache, dpR_cache = {}, {}
++
++    def get_L(bL):
++        if bL not in dpL_cache:
++            dpL_cache[bL] = half_poly(bL, 0)
++        return dpL_cache[bL]
++
++    def get_R(bR):
++        if bR not in dpR_cache:
++            dpR_cache[bR] = half_poly(bR, mid)
++        return dpR_cache[bR]
++
++    W_tot = bgs_code_weight(c, E, weights)
+     words = []
+ 
+     def walk(prefix, left):
+@@ -635,31 +727,197 @@
+             walk(prefix + [x], left - x)
+ 
+     walk([], E)
+-    n_code = len(words)
+-    below = {}                                  # bounds -> codewords within them
+-
+-    def avoid(e, S):                            # A_e(S), eq. (21)
+-        key = tuple(e[j] - 1 if S >> j & 1 else c[j] for j in range(k))
+-        if key not in below:
+-            below[key] = bgs_code_size(key, E)
+-        return below[key]
+-
+-    terms = {}                                  # (A, D) -> sum of (-1)^|S|
++    nL, nR = 1 << mid, 1 << (k - mid)
++    pop_sign = [-1 if bin(S).count('1') % 2 else 1 for S in range(1 << k)]
++    pow2_br = [1 << (L - j - 1) for j in range(L)]
++
++    terms = {}                                  # (A, D) -> sum of (-1)^|S| * w(e)
+     for e in words:
+-        A = [avoid(e, S) for S in range(2**k)]
+-        for S in range(2**k):
+-            # D_e(S), eq. (22): a signature that leaves the target's path at
+-            # depth j opens requirement j, so j is not in S
+-            D = sum(2**(L - j - 1) * A[S & (2**j - 1)]
+-                    for j in range(L) if not S >> j & 1)
+-            sign = -1 if bin(S).count('1') % 2 else 1
+-            terms[(A[S], D)] = terms.get((A[S], D), 0) + sign
++        w_e = 1
++        if weights is not None:
++            for j in range(k):
++                w_e *= pw[j][e[j]]
++        Lp = [None] * nL
++        for sl in range(nL):
++            bL = tuple(e[j] - 1 if (sl >> j) & 1 else c[j] for j in range(mid))
++            if all(v >= 0 for v in bL):
++                Lp[sl] = get_L(bL)
++        Rp = [None] * nR
++        for sr in range(nR):
++            bR = tuple(e[mid + i] - 1 if (sr >> i) & 1 else c[mid + i] for i in range(k - mid))
++            if all(v >= 0 for v in bR):
++                Rp[sr] = get_R(bR)
++        A = [0] * (1 << k)
++        for sr in range(nR):
++            pr = Rp[sr]
++            if pr is None:
++                continue
++            base = sr << mid
++            for sl in range(nL):
++                pl = Lp[sl]
++                if pl is not None:
++                    A[base | sl] = sum(pl[s] * pr[E - s] for s in range(E + 1))
++        for S in range(1 << k):
++            D = sum(pow2_br[j] * A[S & ((1 << j) - 1)]
++                    for j in range(L) if not (S >> j) & 1)
++            a_val = A[S]
++            if a_val or D:
++                terms[(a_val, D)] = terms.get((a_val, D), 0) + pop_sign[S] * w_e
++
++    live = [(a, dd, s) for (a, dd), s in terms.items() if s != 0]
++    a_pows = [[1] * (m_cut + 1) for _ in range(len(live))]
++    d_pows = [[1] * (m_cut + 1) for _ in range(len(live))]
++    for idx, (a, dd, _) in enumerate(live):
++        ap, dp_ = a_pows[idx], d_pows[idx]
++        for p in range(1, m_cut + 1):
++            ap[p] = ap[p - 1] * a
++            dp_[p] = dp_[p - 1] * dd
++
+     f = [[0.0] * (m_cut + 1) for _ in range(m_cut + 1)]
++    t1 = (1 << L) - 1
+     for m in range(1, m_cut + 1):
++        w_den = W_tot**(m + 1)
+         for v in range(1, m + 1):
+-            num = sum(s * a**v * dd**(m - v) for (a, dd), s in terms.items())
+-            f[m][v] = float(Fraction(num, n_code**(m + 1) * (2**L - 1)**(m - v)))
++            mv = m - v
++            num = sum(s * a_pows[idx][v] * d_pows[idx][mv]
++                      for idx, (_, _, s) in enumerate(live))
++            f[m][v] = float(Fraction(num, w_den * t1**mv))
+     return f
++
++
++def _bgs_pairwise_step2(L, c, E, q_max, weights=None):
++    """Exact integer/Fraction BGS-5 pairwise two-layer transition matrix
++    step2[q][j_in][j_out] for 1 <= j_in <= q <= q_max. Each target and each
++    prior word contributes its integer weight under the doubled code. Grouping
++    terms by (n0o, n1o) keeps all cancellation in integers before normalization."""
++    t = 1 << L
++    # Even a leaf with zero guard capacity needs its source opening. Keeping
++    # its coordinate makes inclusion-exclusion require an actual leaf visit.
++    act_idx = [j for j, cap in enumerate(c) if cap > 0 or j == L]
++    na = len(act_idx)
++    K2 = 2 * na
++    caps2 = [c[j] for j in act_idx] * 2
++    pair_weights = [1] * K2 if weights is None else [weights[j] for j in act_idx] * 2
++    words = []
++
++    def walk(j, left, cur, mass):
++        if j == K2:
++            if left == 0:
++                words.append((tuple(cur), mass))
++            return
++        for x in range(min(caps2[j], left) + 1):
++            cur.append(x)
++            walk(j + 1, left - x, cur, mass * pair_weights[j]**x)
++            cur.pop()
++
++    walk(0, 2 * E, [], 1)
++    total_mass = sum(mass for _, mass in words)
++
++    no = L + 1
++    o_w = [1] + [1 << (m - 1) for m in range(1, L + 1)]
++    branch_d = [L + 1] + [L - m for m in range(1, L + 1)]
++    o_unc = [0] * no
++    o_chk = [0] * no
++    for o in range(no):
++        for i, d_idx in enumerate(act_idx):
++            if d_idx == branch_d[o]:
++                o_unc[o] |= 1 << i
++            elif d_idx < branch_d[o]:
++                o_chk[o] |= 1 << i
++
++    in_p, out_p = [], []
++    for a in range(no):
++        for b_o in range(no):
++            wt = o_w[a] * o_w[b_o]
++            hn = 1 if b_o == 0 else 0
++            u2 = (o_unc[b_o] << na) if a == 0 else 0
++            c2 = (o_chk[b_o] << na) if a == 0 else 0
++            in_p.append((o_unc[a] | u2, o_chk[a] | c2, wt, hn))
++            out_p.append((u2, c2, wt, hn))
++
++    nS = 1 << K2
++    pop_sign = [-1 if bin(S).count('1') % 2 else 1 for S in range(nS)]
++    terms4 = {}
++    for e, target_mass in words:
++        sos = [0] * nS
++        for ej, prior_mass in words:
++            m = 0
++            for j in range(K2):
++                if ej[j] < e[j]:
++                    m |= 1 << j
++            sos[m] += prior_mass
++        for j in range(K2):
++            bit = 1 << j
++            step_b = bit << 1
++            for base in range(0, nS, step_b):
++                for off in range(bit):
++                    sos[base + off] += sos[base + bit + off]
++        for S in range(nS):
++            n0i = n1i = n0o = n1o = 0
++            for unc, chk, wt, hn in in_p:
++                if not (S & unc):
++                    v = wt * sos[S & chk]
++                    if hn:
++                        n1i += v
++                    else:
++                        n0i += v
++            for unc, chk, wt, hn in out_p:
++                if not (S & unc):
++                    v = wt * sos[S & chk]
++                    if hn:
++                        n1o += v
++                    else:
++                        n0o += v
++            if n0i == 0 and n1i == 0 and n0o == 0 and n1o == 0:
++                continue
++            key = (n0i, n1i, n0o, n1o)
++            terms4[key] = terms4.get(key, 0) + pop_sign[S] * target_mass
++
++    # Words outside the entering owner all use the same outgoing polynomial in each group.
++    groups = {}
++    for (n0i, n1i, n0o, n1o), coef in terms4.items():
++        if coef != 0:
++            groups.setdefault((n0o, n1o), []).append((n0i, n1i, coef))
++
++    step2_num = [[[0] * (q + 1) for _ in range(q + 1)] for q in range(q_max + 1)]
++    for (n0o, n1o), in_list in groups.items():
++        # Accumulate A_grp[jin][z1] = sum_{(n0i,n1i,coef)} coef * [x^z1](n0i + n1i x)^jin
++        A_grp = [[0] * (jin + 1) for jin in range(q_max + 1)]
++        for n0i, n1i, coef in in_list:
++            cur = [coef]
++            for jin in range(1, q_max + 1):
++                nxt = [0] * (jin + 1)
++                nxt[0] = cur[0] * n0i
++                for z in range(1, jin):
++                    nxt[z] = cur[z] * n0i + cur[z - 1] * n1i
++                nxt[jin] = cur[jin - 1] * n1i
++                cur = nxt
++                ag = A_grp[jin]
++                for z in range(jin + 1):
++                    ag[z] += cur[z]
++        # For fixed jin, each additional outside word multiplies the outgoing
++        # distribution by (n0o + n1o*x). Add the resulting coefficients once.
++        for jin in range(1, q_max + 1):
++            poly = A_grp[jin]
++            for q in range(jin, q_max + 1):
++                row = step2_num[q][jin]
++                for jout, value in enumerate(poly):
++                    row[jout] += value
++                if q < q_max:
++                    poly = ([poly[0] * n0o]
++                            + [poly[j] * n0o + poly[j - 1] * n1o for j in range(1, len(poly))]
++                            + [poly[-1] * n1o])
++
++    base_d = (t * t) * total_mass
++    step2 = [[[0.0] * (q + 1) for _ in range(q + 1)] for q in range(q_max + 1)]
++    for q in range(1, q_max + 1):
++        denom = (base_d**q) * total_mass
++        for jin in range(1, q + 1):
++            for jout in range(q + 1):
++                num = step2_num[q][jin][jout]
++                if num:
++                    step2[q][jin][jout] = float(Fraction(num, denom))
++    return step2
+ 
+ 
+ def _binomial_rows(n_max, p):
+@@ -672,31 +930,97 @@
+     return rows
+ 
+ 
+-def bgs_acceptance(K, r, c, E, delta):
++def _binom_log_choose(n, k):
++    """Binary64 approximation to ln C(n, k); use a falling-product expansion
++    when k is small relative to n. The general branch uses lgamma."""
++    if k <= 0 or k >= n:
++        return 0.0
++    if k > n - k:
++        k = n - k
++    if k <= 4096:
++        return k * log(n) + sum(log1p(-i / n) for i in range(k)) - lgamma(k + 1)
++    if k / n < 1e-3:
++        km = k - 1
++        s1 = km * k / 2.0
++        s2 = km * k * (2 * k - 1) / 6.0
++        s3 = s1 * s1
++        s4 = km * k * (2 * k - 1) * (3 * k * k - 3 * k - 1) / 30.0
++        s5 = km * km * k * k * (2 * k * k - 2 * k - 1) / 12.0
++        inv = 1.0 / n
++        corr = -(s1 * inv + s2 * inv**2 / 2.0 + s3 * inv**3 / 3.0
++                 + s4 * inv**4 / 4.0 + s5 * inv**5 / 5.0)
++        return k * log(n) + corr - lgamma(k + 1)
++    return lgamma(n + 1) - lgamma(k + 1) - lgamma(n - k + 1)
++
++
++def _binom_upper_tail(n, k_start, p):
++    """Provable geometric-series upper bound on Pr[Bin(n, p) >= k_start] for k_start > (n + 1) * p."""
++    if k_start > n or p <= 0.0:
++        return 0.0
++    if k_start <= 0 or p >= 1.0:
++        return 1.0
++    ratio = ((n - k_start) / (k_start + 1.0)) * (p / (1.0 - p))
++    if ratio >= 0.99:
++        return 1.0
++    lp = _binom_log_choose(n, k_start) + k_start * log(p) + (n - k_start) * log1p(-p)
++    return min(1.0, exp(lp) / (1.0 - ratio))
++
++
++def _binom_lower_tail(n, k_end, p):
++    """Provable geometric-series upper bound on Pr[Bin(n, p) <= k_end] for 0 <= k_end < n * p."""
++    if k_end < 0 or p >= 1.0:
++        return 0.0
++    if k_end >= n or p <= 0.0:
++        return 1.0
++    ratio = (k_end / (n - k_end + 1.0)) * ((1.0 - p) / p)
++    if ratio >= 0.99:
++        return 1.0
++    lp = _binom_log_choose(n, k_end) + k_end * log(p) + (n - k_end) * log1p(-p)
++    return min(1.0, exp(lp) / (1.0 - ratio))
++
++
++def bgs_acceptance(K, r, c, E, delta, *,
++                   weights=None, cb=None, Eb=0, cu=None, Eu=0, couple=1):
+     """The probability that a counter of the encoder is accepted: delta of the
+-    2^32 values, and a codeword choice below N^(r K) of the power of two above
++    2^32 values, and a codeword choice below words of the power of two above
+     it."""
+-    words = bgs_code_size(c, E)**(r * K)
++    words = _bgs_total_words(K, r, c, E, weights=weights,
++                             cb=cb, Eb=Eb, cu=cu, Eu=Eu, couple=couple)
+     return (delta / 2**32) * (words / 2**((words - 1).bit_length()))
+ 
+ 
+-def bgs_counter_bits(K, r, c, E, delta, q_s_log2):
++def bgs_counter_bits(K, r, c, E, delta, q_s_log2, **kwargs):
+     """-log2 of the probability that the counter search of some signature runs
+     through all 2^32 counters (the paper's eq. (20)), over 2^q_s_log2
+     signatures."""
+-    return -(q_s_log2 + 2.0**32 * log1p(-min(bgs_acceptance(K, r, c, E, delta), 0.5)) / log(2))
+-
+-
+-def bgs_cover_bits(h, K, L, r, b, u, c, E, delta, q_s_log2, m_cut=24):
+-    """-log2 of the coverage bound of BGS-CC after 2^q_s_log2 signatures
+-    (the paper's eq. (28) with the tail of eq. (31)): the probability that one
+-    encoding attempt is accepted and all its openings are already disclosed."""
++    acc = bgs_acceptance(K, r, c, E, delta, **kwargs)
++    return -(q_s_log2 + 2.0**32 * log1p(-min(acc, 0.5)) / log(2))
++
++
++def bgs_cover_bits(h, K, L, r, b, u, c, E, delta, q_s_log2, m_cut=24, *,
++                   weights=None, cb=None, Eb=0, cu=None, Eu=0, couple=1):
++    """-log2 of the coverage bound of BGS-CC (and optional BGS-1/BGS-2P/BGS-5
++    extensions) after 2^q_s_log2 signatures (the paper's eq. (28) with the tail
++    of eq. (31), plus centered binomial thinning when K > 1 and Q/2^h > 32):
++    the probability that one encoding attempt is accepted and all its openings
++    are already disclosed."""
++    use_b = cb is not None and Eb > 0
++    use_u = cu is not None and Eu > 0
+     t = 2**L
+-    f = _bgs_local(c, E, m_cut)
+-    # signatures per instance: Bin(q_s, theta). For K = 1 an instance is one
+-    # bucket of one address; for K > 1 the K coordinates share the address.
+-    x = h + b if K == 1 else h
++    f = _bgs_local(c, E, m_cut, weights=weights)
++    gb = _bgs_local(list(cb) + [0], Eb, m_cut) if use_b else None
++    gu = _bgs_local(list(cu) + [0], Eu, m_cut) if use_u else None
++
++    # signatures per instance: Bin(q_s, theta). For K = 1 without b-tree guards
++    # an instance is one bucket of one address; otherwise the address is thinned
++    # into buckets of size 2^-b.
++    use_addr_thin = use_b or K > 1
++    x = h if use_addr_thin else (h + b)
+     q_s = 2**q_s_log2
++
++    # High-mean address thinning (e.g. K >= 2, Q = 2^40, h = 30 -> mu_addr = 1024):
++    # avoid the q_max < 160 blind spot via centered [qa_lo, qa_hi] + provable tails.
++    centered_addr = use_addr_thin and b > 0 and (q_s_log2 - h > 5)
+ 
+     def log_choose(q):                          # ln C(q_s, q), without cancellation
+         return sum(log(q_s - i) for i in range(q)) - lgamma(q + 1)
+@@ -707,11 +1031,32 @@
+     def log_tail(q):                            # Pr[more than q], eq. (31)
+         return min(0.0, log_choose(q + 1) - x * (q + 1) * log(2))
+ 
+-    q_max = 8
+-    while q_max < 160 and log_tail(q_max) > -170 * log(2):
+-        q_max += 1
++    if centered_addr:
++        p_a = 2.0**-h
++        mu_a = 2.0**(q_s_log2 - h)
++        sig_a = sqrt(mu_a * (1.0 - p_a))
++        step_a = max(8, int(sig_a))
++        qa_hi = int(mu_a) + 10 * step_a
++        while _binom_upper_tail(q_s, qa_hi + 1, p_a) > 2.0**-172:
++            qa_hi += step_a
++        qa_lo = max(1, int(mu_a) - 10 * step_a)
++        while qa_lo > 1 and _binom_lower_tail(q_s, qa_lo - 1, p_a) > 2.0**-172:
++            qa_lo = max(1, qa_lo - step_a)
++        tail_qa = (_binom_upper_tail(q_s, qa_hi + 1, p_a)
++                   + (_binom_lower_tail(q_s, qa_lo - 1, p_a) if qa_lo > 1 else 0.0))
++        p_b = 2.0**-b
++        q_max = min(qa_hi, max(8, int(qa_hi * p_b) + 16))
++        while q_max < qa_hi and _binom_upper_tail(qa_hi, q_max + 1, p_b) > 2.0**-172:
++            q_max += 1
++        tail_qb_worst = _binom_upper_tail(qa_hi, q_max + 1, p_b) if q_max < qa_hi else 0.0
++    else:
++        q_max = 8
++        while q_max < 160 and log_tail(q_max) > -170 * log(2):
++            q_max += 1
++
+     in_owner = _binomial_rows(q_max, 1 / t)     # of n signatures, those at one leaf
+     in_first = _binomial_rows(q_max, 1 / 2**u)  # ... those at one initial owner
++    step2 = _bgs_pairwise_step2(L, c, E, q_max, weights) if couple == 2 else None
+     cover = [0.0]                               # cover[q] = C(q), Lemma 1
+     for q in range(1, q_max + 1):
+         # step[j][j2]: j signatures visit the target's owner, the layer is
+@@ -727,16 +1072,55 @@
+                         row[v + extra] += a * pr
+             step.append(row)
+         vec = [0.0] + [1.0] * q
+-        for _ in range(r):
+-            vec = [0.0] + [sum(step[j][j2] * vec[j2] for j2 in range(1, q + 1))
+-                           for j in range(1, q + 1)]
+-        cover.append(sum(in_first[q][j] * vec[j] for j in range(1, q + 1)))
+-    if K == 1:
+-        per_instance = cover
++        if couple == 2:
++            # The encoder places an odd singleton at layer zero, first on the
++            # path. A backward probability vector encounters the pairs first.
++            s2 = step2[q]
++            for _ in range(r // 2):
++                vec = [0.0] + [sum(s2[j][j2] * vec[j2] for j2 in range(1, q + 1))
++                               for j in range(1, q + 1)]
++            if r % 2:
++                vec = [0.0] + [sum(step[j][j2] * vec[j2] for j2 in range(1, q + 1))
++                               for j in range(1, q + 1)]
++        else:
++            for _ in range(r):
++                vec = [0.0] + [sum(step[j][j2] * vec[j2] for j2 in range(1, q + 1))
++                               for j in range(1, q + 1)]
++        cover.append(sum(in_first[q][j] * (gu[q][j] if (use_u and q <= m_cut) else 1.0) * vec[j]
++                         for j in range(1, q + 1)))
++
++    if centered_addr:
++        total = tail_qa
++        l_pb = log(2.0**-b)
++        l_1pb = log1p(-(2.0**-b))
++        l_pa = -h * log(2.0)
++        l_1pa = log1p(-(2.0**-h))
++        lc = _binom_log_choose(q_s, qa_lo)
++        for qa in range(qa_lo, qa_hi + 1):
++            if qa > qa_lo:
++                lc += log(q_s - (qa - 1)) - log(qa)
++            p_qa = exp(lc + qa * l_pa + (q_s - qa) * l_1pa)
++            if p_qa == 0.0:
++                continue
++            lg_a = lgamma(qa + 1)
++            p1 = tail_qb_worst
++            for qb in range(1, min(q_max, qa) + 1):
++                pb = exp(lg_a - lgamma(qb + 1) - lgamma(qa - qb + 1) + qb * l_pb + (qa - qb) * l_1pb)
++                g_val = gb[qa][qb] if (use_b and qa <= m_cut) else 1.0
++                p1 += pb * g_val * cover[qb]
++            total += p_qa * (p1**K)
++    elif not use_addr_thin:
++        total = exp(log_tail(q_max)) + sum(exp(log_pmf(q)) * cover[q]
++                                           for q in range(1, q_max + 1))
+     else:                                       # bucket thinning, eq. (27), then K coordinates
+         in_bucket = _binomial_rows(q_max, 1 / 2**b)
+-        per_instance = [sum(in_bucket[q][j] * cover[j] for j in range(q + 1))**K
+-                        for q in range(q_max + 1)]
+-    total = exp(log_tail(q_max)) + sum(exp(log_pmf(q)) * per_instance[q]
+-                                       for q in range(1, q_max + 1))
+-    return -log2(bgs_acceptance(K, r, c, E, delta) * total)
++        per_instance = [
++            sum(in_bucket[q][j] * (gb[q][j] if (use_b and q <= m_cut) else 1.0) * cover[j]
++                for j in range(1, q + 1))**K
++            for q in range(q_max + 1)
++        ]
++        total = exp(log_tail(q_max)) + sum(exp(log_pmf(q)) * per_instance[q]
++                                           for q in range(1, q_max + 1))
++    acc = bgs_acceptance(K, r, c, E, delta, weights=weights,
++                         cb=cb, Eb=Eb, cu=cu, Eu=Eu, couple=couple)
++    return -log2(acc * total)
+--- a/scripts/bgs_cc_search.py
++++ b/scripts/bgs_cc_search.py
+@@ -183,6 +183,62 @@
+     return load, tail
+ 
+ 
++@lru_cache(maxsize=64)
++def centered_thinning(q_s_log2, h, b):
++    """Centered address load P_h[i] = Pr[Bin(2^q_s_log2, 2^-h) = qa_lo + i] and
++    bucket-thinning matrix T_hb[i, qb] = Pr[Bin(qa_lo + i, 2^-b) = qb] for K > 1
++    at high-mean heights (q_s_log2 - h > 5) where Q_MAX = 160 truncates the
++    address load to tail = 1. Returns None when bucket load itself exceeds Q_MAX
++    or the active address band exceeds 16,384."""
++    if b <= 0 or q_s_log2 - h <= 5:
++        return None
++    q_s = 1 << q_s_log2
++    p_a = 2.0**-h
++    mu_a = 2.0**(q_s_log2 - h)
++    sig_a = math.sqrt(mu_a * (1.0 - p_a))
++    step_a = max(8, int(sig_a))
++    qa_hi = int(mu_a) + 10 * step_a
++    while M._binom_upper_tail(q_s, qa_hi + 1, p_a) > 2.0**-172:
++        qa_hi += step_a
++    qa_lo = max(1, int(mu_a) - 10 * step_a)
++    while qa_lo > 1 and M._binom_lower_tail(q_s, qa_lo - 1, p_a) > 2.0**-172:
++        qa_lo = max(1, qa_lo - step_a)
++    if qa_hi - qa_lo > 16384:
++        return None
++    p_b = 2.0**-b
++    if qa_hi * p_b >= Q_MAX:
++        return None
++    tail_qb = M._binom_upper_tail(qa_hi, Q_MAX + 1, p_b) if Q_MAX < qa_hi else 0.0
++    if tail_qb > 2.0**-172:
++        return None
++    tail_qa = (M._binom_upper_tail(q_s, qa_hi + 1, p_a)
++               + (M._binom_lower_tail(q_s, qa_lo - 1, p_a) if qa_lo > 1 else 0.0))
++
++    n_qa = qa_hi - qa_lo + 1
++    l_pa, l_1pa = -h * math.log(2.0), math.log1p(-p_a)
++    lc = M._binom_log_choose(q_s, qa_lo)
++    P_h = np.empty(n_qa, dtype=float)
++    for i in range(n_qa):
++        qa = qa_lo + i
++        if i:
++            lc += math.log(q_s - (qa - 1)) - math.log(qa)
++        P_h[i] = math.exp(lc + qa * l_pa + (q_s - qa) * l_1pa)
++
++    band_lo = max(0, qa_lo - Q_MAX)
++    lg_small = np.array([math.lgamma(k + 1) for k in range(Q_MAX + 1)])
++    lg_band = np.array([math.lgamma(k + 1) for k in range(band_lo, qa_hi + 1)])
++    qas = np.arange(qa_lo, qa_hi + 1)[:, None]
++    qbs = np.arange(Q_MAX + 1)[None, :]
++    diff = qas - qbs
++    valid = diff >= 0
++    safe_diff = np.where(valid, diff, band_lo)
++    l_pb, l_1pb = -b * math.log(2.0), math.log1p(-p_b)
++    log_T = (lg_band[qas - band_lo] - lg_small[qbs] - lg_band[safe_diff - band_lo]
++             + qbs * l_pb + safe_diff * l_1pb)
++    T_hb = np.where(valid, np.exp(np.where(valid, log_T, -1000.0)), 0.0)
++    return T_hb, P_h, tail_qa, tail_qb
++
++
+ def three_bits(d):
+     """Each entry with all but its three highest set bits cleared."""
+     d = d.astype(np.int64)
+@@ -302,6 +358,8 @@
+             emit(1, r, u, np.full(len(r), b), x - b, delta[r, u, x], tau[r, u, x], raw[r, u, x],
+                  ell_n, eta)
+         # K > 1: the buckets thin each coordinate, eq. (27); the K coordinates share the address
++        lo_h = heights[heights >= Q_S_LOG2 - 5]
++        hi_h = heights[heights < Q_S_LOG2 - 5]
+         thinned, power = {}, {}                  # per b: C over the buckets of one coordinate,
+         for K in range(2, kmax + 1):             # and its K-th power, built up as K grows
+             ell_n, eta = code_bits(N, K)
+@@ -309,15 +367,40 @@
+                 if K * 2.0**b * G0[2, 0] > sign_cap:
+                     break                        # a b that is past the cap stays past it for larger K
+                 counts[0] += cells
+-                if b not in thinned:
+-                    thinned[b] = power[b] = C @ binomial(2**b).T
+-                power[b] = power[b] * thinned[b]
+-                raw = power[b] @ W[heights].T + tail[heights]
+-                delta, tau = solve_delta(raw, eta[:, None, None])
+-                delta[:2] = 0
+-                r, u, hi = np.nonzero(delta)
+-                emit(K, r, u, np.full(len(r), b), heights[hi], delta[r, u, hi], tau[r, u, hi],
+-                     raw[r, u, hi], ell_n, eta)
++                if len(lo_h):
++                    if b not in thinned:
++                        thinned[b] = power[b] = C @ binomial(2**b).T
++                    power[b] = power[b] * thinned[b]
++                    raw = power[b] @ W[lo_h].T + tail[lo_h]
++                    delta, tau = solve_delta(raw, eta[:, None, None])
++                    delta[:2] = 0
++                    r, u, hi = np.nonzero(delta)
++                    emit(K, r, u, np.full(len(r), b), lo_h[hi], delta[r, u, hi], tau[r, u, hi],
++                         raw[r, u, hi], ell_n, eta)
++        if kmax >= 2 and len(hi_h):                # high-mean heights: centered address thinning
++            cbits = {K: code_bits(N, K) for K in range(2, kmax + 1)}
++            for b in bs.tolist():
++                if 2 * 2.0**b * G0[2, 0] > sign_cap:
++                    break
++                for h_val in hi_h.tolist():
++                    ct = centered_thinning(Q_S_LOG2, h_val, b)
++                    if ct is None:
++                        continue
++                    T_hb, P_h, tail_qa, tail_qb = ct
++                    p1 = C @ T_hb.T + tail_qb
++                    pk = p1
++                    for K in range(2, kmax + 1):
++                        if K * 2.0**b * G0[2, 0] > sign_cap:
++                            break
++                        pk = pk * p1
++                        raw_h = pk @ P_h + tail_qa
++                        ell_n, eta = cbits[K]
++                        delta, tau = solve_delta(raw_h, eta[:, None])
++                        delta[:2] = 0
++                        r, u = np.nonzero(delta)
++                        if len(r):
++                            emit(K, r, u, np.full(len(r), b), np.full(len(r), h_val),
++                                 delta[r, u], tau[r, u], raw_h[r, u], ell_n, eta)
+ 
+     new = None if blob else f.tobytes()
+     if not out_i:
+--- a/tests/test_model.py
++++ b/tests/test_model.py
+@@ -5,7 +5,7 @@
+ import sys
+ import tempfile
+ from fractions import Fraction
+-from math import floor
++from math import floor, log2
+ 
+ from common import M, FIX, GENERATED_REQUIRED, missing, tuple_of
+ 
+@@ -127,6 +127,31 @@
+             bits = M.bgs_cover_bits(*M.bgs_key(key), f['q_s_log2'])
+             assert floor(bits * 1000) / 1000 == f['bits'], (f['set'], bits, f['bits'])
+ 
++    # Compare with the companion Decimal audit for even-r weighted pairs and
++    # the independent forward recursion for the encoder's outer singleton.
++    combined = (30, 1, 4, 24, 6, 3, [0, 1, 1, 1, 2], 2, 24832)
++    options = {'weights': [1, 2, 3, 4, 4], 'couple': 2}
++    assert abs(M.bgs_cover_bits(*combined, 40, **options) - 128.002419640965) < 1e-8
++    full = M.bgs_metrics('W+C_BGS', 30, 3, 16, *combined[1:], **options)
++    assert (full['size'], full['sg'], full['sv']) == (4112, 4423689, 1036)
++    compact = (66, 6, 2, 5, 2, 2, [1, 1, 2], 2, 2**32)
++    assert abs(M.bgs_cover_bits(*compact, 64, couple=2) - 128.269627534693) < 1e-8
++
++    # One address hit has probability 2^-72 up to O(2^-144). Both upper
++    # paths match with probability 1/16, their uniform guard words with 1/4.
++    # The six paired words have masses 1,2,2,2,2,4; the collision chance
++    # is 33/169. The two inner leaf paths match with probability 1/4.
++    # A second address hit contributes at most 2^-145, below this tolerance.
++    opts = dict(couple=2, weights=[1, 2], cb=[1, 1], Eb=1, cu=[1, 1], Eu=1)
++    guarded = M.bgs_cover_bits(80, 1, 1, 2, 2, 2, [1, 1], 1, 2**32, 8, **opts)
++    expected_one = 72 - log2(Fraction(1, 16) * Fraction(1, 4) * Fraction(33, 676)
++                             * Fraction(13, 16))  # total encoder acceptance
++    assert abs(guarded - expected_one) < 1e-10
++
++    # With a single all-zero word the independent and joint codebooks coincide.
++    empty = (80, 1, 1, 2, 0, 0, [0, 0], 0, 2**32, 8)
++    assert abs(M.bgs_cover_bits(*empty) - M.bgs_cover_bits(*empty, couple=2)) < 1e-10
++
+ 
+ def test_bgs_hypertree_with_fors():
+     """What surrounds the few-time signature, with FORS added, is the SPX and
+@@ -242,11 +267,32 @@
+             assert abs(here - r['bits']) < 6e-4, (q, r, here)
+ 
+ 
++def check_high_mean_replacements(S, code, caps, q, missing, ints, floats):
++    """The saved sets predate centered thinning. A historical high-load K=1
++    row can leave the frontier when a newly eligible K>1 row wins under the
++    search's actual signing/verification grain and tie-breaks."""
++    import numpy as np
++    c, E = code
++    _, _, _, single_i, single_f, _ = S.code_sets((c, E, None, (caps, 1)))
++    singles = {tuple(i): f for i, f in zip(single_i, single_f)}
++    for key, bits in missing:
++        K, _, _, _, h, _ = key
++        assert K == 1 and q - h > 5, (q, code, key)
++        old = singles[key]
++        assert round(float(old[3]), 3) == bits, (q, code, key, old[3], bits)
++        peers = floats[(ints[:, 0] > 1) & (ints[:, 4] == h) & (floats[:, 0] == old[0])]
++        assert len(peers) and np.all(peers[:, 3] >= S.LAMBDA + S.MARGIN), (q, code, key)
++        costs = np.vstack((peers, old))
++        kept = S.staircase(np.full(len(costs), h), costs[:, 0], costs[:, 1], costs[:, 2])
++        assert len(peers) not in kept, (q, code, key, 'historical row still on the frontier')
++
++
+ def test_bgs_search():
+     """scripts/bgs_cc_search.py against its files. Step 1, at the default budget and the
+     two outermost: for the code with the most sets in git among those with a quick table,
+-    once without chains and once with, it finds every set the file has of that code, with
+-    the file's delta and cover bits. The sets of the default budget are as step 1 leaves
++    once without chains and once with, it reproduces the saved delta and cover bits.
++    A historical high-load K=1 row may be displaced by newly feasible K>1 rows.
++    The sets of the default budget are as step 1 leaves
+     them: in its order, none dropped for another. Step 2 on them gives the generated
+     candidates byte for byte, so those are the candidates of the current costs."""
+     try:
+@@ -273,9 +319,16 @@
+                                                                   region['kmax'])))
+             found = {tuple(int(x) for x in i): round(float(f[3]), 3)
+                      for i, f in zip(ints, floats)}
++            displaced = []
+             for r in by_code[(c, E)]:
+                 key = (r['K'], r['r'], r['u'], r['b'], r['h'], r['delta'])
+-                assert found.get(key) == r['bits'], (q, c, E, key, found.get(key), r['bits'])
++                if key in found:
++                    assert found[key] == r['bits'], (q, c, E, key, found[key], r['bits'])
++                else:
++                    displaced.append((key, r['bits']))
++            if displaced:
++                check_high_mean_replacements(S, (c, E), 2.0**region['sign_cap'], q,
++                                             displaced, ints, floats)
+     # reading the sets also compares the costs of the search with those the sets were kept under
+     store = S.Store(os.path.join(M.ROOT, M.bgs_sets_path(default)), None)
+     keep = S.staircase(store.I[:, 4], store.F[:, 0], store.F[:, 1], store.F[:, 2])

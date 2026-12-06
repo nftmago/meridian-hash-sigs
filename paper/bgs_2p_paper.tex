@@ -1,0 +1,602 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\setlength{\emergencystretch}{2em}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=green!50!black,
+  urlcolor=blue!70!black,
+  pdftitle={Product-Guarded Top Trees, Tilted Antichains, and Pairwise Layer Coupling for Compact Stateless Hash-Based Signatures},
+  pdfauthor={Max von}
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\BGSCC}{\mathsf{BGS\text{-}CC}}
+\newcommand{\BGSTwoP}{\mathsf{BGS\text{-}2P}}
+\newcommand{\BGSOne}{\mathsf{BGS\text{-}1}}
+\newcommand{\BGSFive}{\mathsf{BGS\text{-}5}}
+\newcommand{\WOTSC}{\mathsf{WOTS+C}}
+\newcommand{\SLHDSA}{\mathsf{SLH\text{-}DSA}}
+\newcommand{\MLDSA}{\mathsf{ML\text{-}DSA}}
+\newcommand{\ADRS}{\mathsf{ADRS}_c}
+\newcommand{\PKseed}{\mathsf{PK.seed}}
+\newcommand{\PKroot}{\mathsf{PK.root}}
+\newcommand{\SKseed}{\mathsf{SK.seed}}
+\newcommand{\SKprf}{\mathsf{SK.prf}}
+\newcommand{\THone}{\mathsf{TH}_1}
+\newcommand{\THtwo}{\mathsf{TH}_2}
+\newcommand{\THell}{\mathsf{TH}_\ell}
+\newcommand{\PRF}{\mathsf{PRF}}
+\newcommand{\Adv}{\mathsf{Adv}}
+\newcommand{\Bin}{\mathrm{Bin}}
+
+\title{\bfseries Product-Guarded Top Trees, Tilted Antichains, and Pairwise Layer Coupling for Compact Stateless Hash-Based Signatures}
+\author{Max von \\[-1pt] \small\href{mailto:nftmago@gmail.com}{\texttt{nftmago@gmail.com}}}
+\date{December 2026\\[3pt]{\small\bfseries Predominantly AI-generated work}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Stateless hash-based signatures can reduce their wire size by changing the distribution of openings in a guarded tree. We study three modifications to Ren and Yu's guarded-sharing signatures~\cite{RenYu2026} under a $\WOTSC$ hypertree~\cite{WOTSC2022,KudinovNick2025}. Product guards on existing authentication paths ($\BGSTwoP$) give $2{,}044$, $2{,}108$, and $2{,}172$ bytes at signing budgets $Q=2^{20},2^{24},2^{28}$ with $w=16$. Each saves 64 bytes relative to the pinned BlockstreamResearch minimum~\cite{BlockstreamSPHINCS2026}. Key generation costs the same as in the fastest-signing upstream row at each minimum size. Relative to our earlier light-guard profiles, the new sets save 16 bytes and approximately halve key-generation work.
+
+At $Q=2^{40}$, integer-weighted sampling ($\BGSOne$) yields a $4{,}096$-byte profile with a modeled coverage score of $128.0247$ bits. It saves 64 bytes and 105,557 expected signing compressions relative to the pinned $4{,}160$-byte candidate, at a cost of 71 extra verification compressions. Combining tilting with pairwise layer coupling ($\BGSFive$) yields a $4{,}112$-byte single-instance alternative with 1,036 modeled verification compressions. In the compact \texttt{128f} geometry, pairwise coupling gives a $1{,}828$-byte few-time component. The implementation places an unpaired layer outermost and samples the top-tree guards uniformly.
+
+We bound covered adaptive classical forgeries in an ideal-interface model and analyze static quantum search with an independent transcript. For the two named profiles, a Lean proof connects the FTS and all three hypertree stages to prior signing disclosures in the SHA-256 and Keccak-256 word models. The proof fixes one profile per key. Honest cross-profile Keccak signatures reused a WOTS keypair on different child roots. Concrete adaptive forgery probabilities and a universal correspondence with compiled C remain open. For the 4,096-byte profile, interleaved ARMv8 SHA-256 speeds up verification and an optional public-node cache saves exactly 1,067,992 compressions per warm signature. In Apple M5 Pro measurements taken before the signer began staging output in a private buffer, the implementation reduced median paired signing latency by $46.1\%$ with the warm cache and verification latency by $26.5\%$ on one thread relative to the earlier single-lane implementation.
+\end{abstract}
+
+\section{Introduction}
+
+\subsection{Stateless signatures for blockchain proposals}
+Draft BIP~360~\cite{BIP360} introduces Pay-to-Merkle-Root outputs for long-exposure quantum protection. Kudinov and Nick~\cite{KudinovNick2025} study hash-based signature designs for Bitcoin, and Nick describes a \texttt{SHRINCS} design in a subsequent forum post~\cite{SHRINCS2025}. Signature sizes and verification costs matter in these settings. $\MLDSA\text{-}44$ has $2{,}420$-byte signatures and $1{,}312$-byte public keys~\cite{FIPS204}, while the stateless $\SLHDSA\text{-}128\text{s}$ has $7{,}856$-byte signatures and $32$-byte public keys~\cite{FIPS205}.
+
+$\WOTSC$ removes the Winternitz checksum chains~\cite{WOTSC2022}. Ren and Yu's $\BGSCC$ uses a layered DAG authenticated by constant-sum antichains~\cite{RenYu2026}. Their reference few-time components occupy 1,012 bytes for \texttt{128s} and 2,020 bytes for \texttt{128f}. For $Q=2^{40}$, BlockstreamResearch reports examining 53.7 billion candidate geometries. Its pinned CSV minimum within the report bounds is 4,160 bytes. A separate 603-code neighbor trial reached 4,112 bytes~\cite{BlockstreamSPHINCS2026}.
+
+\subsection{Three Structural Gaps and a Dual Search/Evaluator Blind Spot}
+Table~\ref{tab:regime} summarizes the three modifications. A separate numerical issue affects the upstream search for multi-instance parameter sets.
+\begin{enumerate}
+  \item \textbf{Unguarded top trees.} Each instance already transmits $b+u$ top-tree siblings. Adding guard chains on these edges leaves the wire format unchanged. The heavy-guard profiles use four inner layers and cost $0.073\%$ extra graph work at fixed geometry. They use smaller hypertrees than our earlier light-guard profiles.
+  \item \textbf{Asymmetric exposure.} An off-leaf signature branches at depth $j\in\{0,\dots,L-1\}$ with probability $2^{L-1-j}/(2^L-1)$. Tilting the inner codeword distribution changes its modeled coverage at fixed graph geometry. The direction and size of the change depend on the code and load.
+  \item \textbf{Pairing adjacent layers.} A joint constant-sum code allows the two member layers to share their guard-chain budget. The sum of verified chain lengths across the pair is fixed. The digest expansion can add a block. For an odd number of layers the C encoder leaves layer zero unpaired, then pairs layers $(1,2),(3,4),\dots$.
+  \item \textbf{High-mean address thinning.} The pinned \nolinkurl{model/model.py} and \nolinkurl{scripts/bgs_cc_search.py} both truncated the explicit address-load sum at load 160. At $Q=2^{40}$ and $h=30$ the expected load is 1,024. Centering the sum around its mean recovers the $K=2,E=4$ uniform profile and makes its $4{,}096$-byte signature visible to a fresh search. The implementation bounds omitted tails and skips some high-load search cells.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Effects at fixed wire geometry. The signature sizes in the last column are selected parameter sets under the stated budgets.}
+\label{tab:regime}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccp{4.2cm}p{5.6cm}@{}}
+\toprule
+\textbf{Mechanism} & \textbf{Sig $\Delta$} & \textbf{Graph $\Delta$} & \textbf{Tested regime} & \textbf{Selected result} \\
+\midrule
+$\BGSTwoP$ & $0$ B & $0.073\%$ (heavy) & Compact \texttt{MinSize}, $Q=2^{20},2^{24},2^{28}$ & $2{,}044/2{,}108/2{,}172$ B at $w=16$, saving 64 B against the pinned upstream minimum. \\
+$\BGSOne$ & $0$ B & $0$ & Nonuniform exposure in the tested \texttt{128s} and $K=2$ Bitcoin sets & $4{,}096$ B at $Q=2^{40}$, with a $1.2393$-bit increase in raw coverage score. \\
+$\BGSFive$ & $0$ B & $0$ & Compact \texttt{128f} and $K=1$ Bitcoin sets & $1{,}828$ B for the \texttt{128f} component. At $Q=2^{40}$ the uniform and tilted pairs give $4{,}128$ B and $4{,}112$ B. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{\texorpdfstring{Preliminaries and Exact $\BGSCC$ Model}{Preliminaries and Exact BGS-CC Model}}
+
+Let $n = 16$ bytes. Following FIPS~205~\cite{FIPS205}, Ren and Yu~\cite{RenYu2026}, and BlockstreamResearch~\cite{BlockstreamSPHINCS2026}, tweakable hashes are keyed by $\PKseed \in \{0,1\}^{8n}$ and a $22$-byte compressed address $\ADRS \in \{0,1\}^{176}$: $\PRF$, $\THone$, $\THtwo$, and $\THone^c$ each require exactly $1$ SHA-256 compression (via $\PKseed$ midstate caching) or $1$ Keccak-$f[1600]$ permutation; $\THell$ requires $\lceil (176 + 128\ell + 65)/512 \rceil$ SHA-256 compressions ($9$ for $\ell=32$, $5$ for $\ell=16$) and $\lceil (16 + 22 + 16\ell + 1)/136 \rceil$ Keccak permutations ($5$ for $\ell=32$, $3$ for $\ell=16$).
+
+A baseline $\BGSCC$ FTS is parameterized by $(h, K, L, r, b, u, c, E, \delta)$ with $t = 2^L$, $B = 2^b$, $O = 2^u$, $c = (c_0, \dots, c_L) \in \mathbb{Z}_{\ge 0}^{L+1}$, $0 \le E \le \sum_j c_j$, and $1 \le \delta \le 2^{32}$. Upstream's \texttt{scripts/bgs\_cc\_search.py} rounds $\delta$ down to retain at most its \emph{three highest set bits} (\texttt{three\_bits}). The inner constant-sum antichain is
+\begin{equation}
+  \mathcal{C}(c, E) = \left\{ e = (e_0, \dots, e_L) \in \prod_{j=0}^L \{0, \dots, c_j\} \;\middle|\; \sum_{j=0}^L e_j = E \right\}, \qquad N = |\mathcal{C}(c, E)|.
+\end{equation}
+Each of the $K$ instances holds $B$ buckets; each bucket contains $r$ layers of height-$L$ owner trees ($O$ trees in Layer~$0$, $t$ trees in Layers $1, \dots, r-1$). Leaf $\ell$ of a Layer-$i$ owner tree binds its leaf-guard endpoint $y_\ell$ to Layer-$(i+1)$'s $\ell$-th owner root $R_{i+1,\ell}$ via $\THtwo(\ADRS, y_\ell \| R_{i+1,\ell})$. Each owner tree costs $\mathsf{owner} = t(c_L + 3) + \sum_{d=0}^{L-1} 2^{d+1} c_d - 1$ compressions, and the FTS signature size is $\mathsf{size}_{\text{FTS}} = 4 + 16K(b + u + r(L+1))$. Beneath a $d$-layer $\WOTSC$ hypertree ($h' = h/d$, $w \in \{16, 256\}$, $\ell \in \{32, 16\}$, target sum $\mathsf{swn} \in \{240, 2040\}$), the hypertree adds $\mathsf{size}_{\text{HT}} = 16 + d(4 + 16(\ell + h'))$ bytes and $\mathsf{sv}_{\text{HT}} = 4 + d((w-1)\ell - \mathsf{swn} + 1 + \mathsf{th}_\ell) + h$ verify compressions in the upstream model. In our C verifier the message-dependent overhead is four SHA-256 compressions on the 73-byte test message and three on the 32-byte message, including public-seed setup in each case.
+
+\section{The Three Zero-Byte Extensions}
+
+\begin{figure}[t]
+\centering
+\resizebox{0.96\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=7mm and 9mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, inner sep=4pt, minimum height=9mm},
+  htbox/.style={box, fill=gray!12, minimum width=9.4cm},
+  b2pbox/.style={box, fill=blue!9, draw=blue!55!black, minimum width=9.4cm},
+  laybox/.style={box, fill=green!8, draw=green!45!black, minimum width=2.85cm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick}
+]
+  \node[htbox] (ht) {\textbf{$d$-Layer $\WOTSC$ Hypertree} (Height $h = d h'$, $w \in \{16, 256\}$, $16\text{ B}$ $\PKroot$)};
+  \node[b2pbox, below=of ht] (bt) {\textbf{$\BGSTwoP$ Guarded $b$-Tree} ($B = 2^b$ buckets, edge-guard code $\mathcal{C}(c_b, E_b)$, $+0\text{ B}$)};
+  \node[b2pbox, below=of bt] (ut) {\textbf{$\BGSTwoP$ Guarded $u$-Tree} ($O = 2^u$ Layer-$0$ owners per bucket, edge-guard code $\mathcal{C}(c_u, E_u)$, $+0\text{ B}$)};
+
+  \node[laybox, below=8mm of ut, xshift=-3.3cm] (l0) {\textbf{Layer $0$}\\$O = 2^u$ trees\\height $L$};
+  \node[laybox, below=8mm of ut] (l1) {\textbf{Layer $1$}\\$t = 2^L$ trees\\height $L$};
+  \node[laybox, below=8mm of ut, xshift=3.3cm] (lr) {\textbf{Layers $2 \dots r{-}1$}\\$t = 2^L$ trees each\\height $L$};
+
+  \draw[arr] (ht) -- node[right, font=\scriptsize] {signs FTS root at $\mathsf{addr} \in \{0,\dots,2^h-1\}$} (bt);
+  \draw[arr] (bt) -- node[right, font=\scriptsize] {bucket $b^*$ ($b$ guarded auth siblings)} (ut);
+  \draw[arr] (ut.south -| l0.north) -- node[right, font=\scriptsize] {initial owner $u^*$ ($u$ guarded auth siblings)} (l0.north);
+  \draw[arr] (l0.east) -- node[above, font=\scriptsize] {$\ell_0^*$} (l1.west);
+  \draw[arr] (l1.east) -- node[above, font=\scriptsize] {$\ell_1^*$} (lr.west);
+
+  \node[draw=orange!70!black, dashed, rounded corners=3pt, fit=(l0) (l1), inner sep=4pt,
+        label={[font=\scriptsize, text=orange!70!black]below:{$\BGSFive$: pairwise coupled $\mathcal{C}(c \| c, 2E)$ ($k_{\text{couple}}=2$)}}] (pair) {};
+  \node[font=\scriptsize, text=green!40!black, below=1.5mm of lr, align=center] {$\BGSOne$: exact integer tilt\\$p_w(e) \propto \prod_j w_j^{e_j}$ ($+0\text{ B}$)};
+\end{tikzpicture}%
+}
+\caption{Guarded bucket and owner trees above paired inner layers. The illustrated $(0,1)$ pair applies when $r$ is even. With odd $r$, layer zero stands alone and the first pair is $(1,2)$. The FTS occupies $4+16K(b+u+r(L+1))$ bytes.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{\texorpdfstring{$\BGSTwoP$}{BGS-2P} Product-Guarded Top Trees}
+We attach two independent edge-guard constant-sum codes to the existing top trees (Figure~\ref{fig:arch}): $\mathcal{C}(c_b, E_b)$ of size $N_b$ on the $b$ edge levels of each height-$b$ bucket tree, and $\mathcal{C}(c_u, E_u)$ of size $N_u$ on the $u$ edge levels of each height-$u$ initial-owner tree (no leaf guard is added because each leaf is already the root of a guarded subtree below). The encoder samples both top-guard codewords uniformly with unit coordinate weights, including when the inner codewords are tilted. In the uncoupled, untilted case it samples $(e_b, e_u, e^{(0)}, \dots, e^{(r-1)}) \in \mathcal{C}(c_b, E_b) \times \mathcal{C}(c_u, E_u) \times \mathcal{C}(c, E)^r$ independently per instance and reveals the existing $b + u$ authentication siblings at chain positions $c_{b,d} - e_{b,d}$ and $c_{u,d} - e_{u,d}$.
+\begin{align}
+  \mathsf{graph}_{\text{2P}} &= K\!\left(B\!\left((O + (r-1)t)\,\mathsf{owner} + \sum_{d=0}^{u-1} 2^{d+1} c_{u,d} + O\right) + \sum_{d=0}^{b-1} 2^{d+1} c_{b,d}\right) - 1, \\
+  \mathsf{sv}_{\text{FTS,2P}} &= \mathsf{blocks} + K\!\left(b + E_b + \sum c_b + u + E_u + \sum c_u + r\!\left(E + \sum_{d<L} c_d + L + 1\right)\right) + K - 1,
+\end{align}
+with signature overhead \textbf{$+0\text{ B}$} and encoder space $W_{\text{tot}} = (N_b N_u N^r)^K$, $e_{\text{bits}} = \lceil \log_2 W_{\text{tot}} \rceil$, $\eta = W_{\text{tot}} / 2^{e_{\text{bits}}} \in (1/2, 1]$. For our sub-$2\text{ KiB}$ $Q = 2^{20}$ and $2{,}108\text{ B}$ $Q = 2^{24}$ champions ($b=4, c_b=[16]^4, E_b=32$; $u=6, c_u=[10]^6, E_u=30$), total top-tree guard cost is $20{,}640$ out of $28{,}084{,}383$ graph compressions ($0.073\%$), while approximately halving hypertree KeyGen cost relative to the earlier light-guard profiles ($h: 22 \to 20$ and $26 \to 24$).
+
+\subsection{\texorpdfstring{$\BGSOne$}{BGS-1} Rationally Tilted Non-Uniform Antichains}
+Fix positive integer coordinate weights $w = (w_0, \dots, w_L) \in \mathbb{Z}_{>0}^{L+1}$. Define $w(e) = \prod_{j=0}^L w_j^{e_j}$, $W = \sum_{e \in \mathcal{C}(c, E)} w(e)$, and $p_w(e) = w(e)/W$. Precompute the integer suffix table $\mathsf{DP}[j][s] = \sum_{e_j + \dots + e_L = s} \prod_{i=j}^L w_i^{e_i}$ so $\mathsf{DP}[0][E] = W$. Given uniform $z \in \{0, \dots, W-1\}$, iteratively for $j = 0, \dots, L$ choose the unique $x \in \{0, \dots, \min(c_j, s_{\text{rem}})\}$ such that
+\begin{equation}
+  \sum_{y < x} w_j^y \,\mathsf{DP}[j+1][s_{\text{rem}} - y] \le z < \sum_{y \le x} w_j^y \,\mathsf{DP}[j+1][s_{\text{rem}} - y],
+\end{equation}
+set $e_j \leftarrow x$, subtract the prefix sum from $z$, and update $z \leftarrow \lfloor z / w_j^x \rfloor$, $s_{\text{rem}} \leftarrow s_{\text{rem}} - x$.
+
+\begin{proposition}[Exact Integer Multiplicity]
+\label{prop:unrank}
+Under uniform $z \in \{0, \dots, W-1\}$, the unranking algorithm above emits each codeword $e \in \mathcal{C}(c, E)$ for exactly $w(e)$ values of $z$, realizing $\Pr[e] = w(e)/W$ with exact integer arithmetic in $O((L+1)\max_j c_j)$ operations.
+\end{proposition}
+\begin{proof}
+By backward induction on $j$: the bucket assigned to $e_j = x$ has exact integer width $w_j^x \cdot \mathsf{DP}[j+1][s_{\text{rem}} - x]$, so integer division by $w_j^x$ maps every residue uniformly into $\{0, \dots, \mathsf{DP}[j+1][s_{\text{rem}} - x] - 1\}$ with multiplicity $w_j^x$. Taking the product over $j = 0, \dots, L$ yields multiplicity $\prod_{j=0}^L w_j^{e_j} = w(e)$.
+\end{proof}
+
+\subsection{\texorpdfstring{$\BGSFive$}{BGS-5} Pairwise Cross-Layer Constant-Sum Coupling}
+Number the inner layers from the outermost layer $0$. Set $s=r\bmod 2$. For $s=1$ encode layer $0$ separately, then encode adjacent pairs $(s+2i,s+2i+1)$ for $0\le i<\lfloor r/2\rfloor$. Each pair uses $\mathcal{C}(c\|c,2E)$ of size $N_2$, or weighted multiplicity $W_{\rm pair}$ with repeated inner weights $w\|w$. The two layers have combined exponent sum $2E$. Thus the chain length checked across each pair is deterministic. Pairing preserves the wire format and graph cost. Its encoder cardinality can change the number of digest expansion blocks: verification changes by that block-count difference when crossing a block boundary. For uniform top guards the total encoder multiplicity is $(N_b N_u W^s W_{\rm pair}^{\lfloor r/2\rfloor})^K$.
+
+\section{Exact Coverage Theorems and Security Analysis}
+
+For any height-$d_h$ top tree with edge guards $(c_g, E_g)$ and codeword space $\mathcal{C}_g$ of size $N_g$, define the exact top-tree guard coverage probability given $m$ total signatures entering the root of which $v \ge 1$ hit the target leaf:
+\begin{equation}
+  g(m, v; c_g, E_g) = \frac{1}{N_g} \sum_{e \in \mathcal{C}_g} \sum_{S \subseteq \{0, \dots, d_h-1\}} (-1)^{|S|} \left(\frac{A_e(S)}{N_g}\right)^v \left(\frac{D_e(S)}{(2^{d_h}-1) N_g}\right)^{m-v},
+\end{equation}
+where $A_e(S) = |\{e' \in \mathcal{C}_g : \forall j \in S,\, e'_j < e_j\}|$ and $D_e(S) = \sum_{j \notin S,\, j < d_h} 2^{d_h - 1 - j} A_e(S \cap \{0, \dots, j-1\})$. A height-zero tree has no guarded edges and contributes the factor one. For $m=v$, there are no off-leaf draws and that factor in the product is one.
+
+\begin{theorem}[Product coverage for independent guards]
+\label{thm:bgs2p}
+Conditioned on $q_a \ge 1$ prior signatures hitting the target FTS address, the exact probability that a fresh random target encoding $(b^*, u^*, \ell^*, e_b^*, e_u^*, e^*)$ is covered across all $K$ instances in $\BGSTwoP$ is
+\begin{equation}
+  P_{\text{inst}}(q_a) = \left( \sum_{q_b = 1}^{q_a} \Bin(q_a, 2^{-b}; q_b)\, g_b(q_a, q_b) \sum_{j_0 = 1}^{q_b} \Bin(q_b, 2^{-u}; j_0)\, g_u(q_b, j_0)\, \vec{v}_r(q_b)_{j_0} \right)^K,
+\end{equation}
+where $g_b(q_a, q_b) = g(q_a, q_b; c_b, E_b)$, $g_u(q_b, j_0) = g(q_b, j_0; c_u, E_u)$, and $\vec{v}_r(q_b) = (T_{q_b})^r \mathbf{1}$ is the standard $r$-layer inner coverage vector of $\BGSCC$. Moreover, $P_{\text{inst}}(q_a) \le P_{\text{inst}}^{\BGSCC}(q_a)$ for all $q_a \ge 1$, with strict inequality at finite load if an active guard code has at least two supported words and there is positive probability of positive inner coverage while that guard is uncovered.
+\end{theorem}
+\begin{proof}
+Condition on the bucket indices $\{b_1, \dots, b_{q_a}\}$ and owner indices $\{u_i : b_i = b^*\}$ of the $q_a$ prior signatures. By hypercube symmetry, coverage of the $b$-tree guards depends exclusively on: (i) the $q_b$ signatures with $b_i = b^*$ (failing to cover edge $j$ iff $e_{b,j}^{(i)} < e_{b,j}^*$), (ii) the $q_a - q_b$ signatures with $b_i \neq b^*$ (branching at depth $j$ with probability $2^{b-1-j}/(2^b-1)$, unconditionally exposing edge $j$ while testing depths $< j$), and (iii) the independent codewords $\{e_b^{(i)}\}$. Because the encoder draws $(e_b, e_u, e^{(0..r-1)})$ from the exact product distribution $\mathcal{C}(c_b, E_b) \times \mathcal{C}(c_u, E_u) \times \mathcal{C}(c, E)^r$, the three events $\mathcal{E}_b$, $\mathcal{E}_u$, and $\mathcal{E}_{\text{in}}$ are mutually conditionally independent given $(q_a, q_b, j_0)$. Inclusion--Exclusion over uncovered depth subsets $S$ yields $g_b(q_a, q_b)$ and $g_u(q_b, j_0)$, and independence across $K$ instances raises the per-instance probability to the $K$-th power. Each guard factor is at most one. If the stated positive-probability event occurs, the guarded probability is strictly smaller. For example, when all prior paths agree with the challenge path, repeated use of a distinct top codeword can leave one of its challenge coordinates uncovered even if an inner codeword matches.
+\end{proof}
+
+\begin{theorem}[Tilted local coverage and the single same-leaf optimum]
+\label{thm:bgs1}
+Under $\BGSOne$ with positive integer weights $w = (w_0, \dots, w_L)$ and $W = \sum_{e \in \mathcal{C}(c, E)} w(e)$, the exact probability that $m$ signatures hitting an owner tree ($v \ge 1$ at the target leaf) cover all target openings is
+\begin{equation}
+  f_w(m, v) = \frac{1}{W^{m+1}(2^L - 1)^{m-v}} \sum_{e \in \mathcal{C}(c, E)} w(e) \sum_{S \subseteq \{0, \dots, L\}} (-1)^{|S|} W_e(S)^v \widetilde{D}_e(S)^{m-v},
+\end{equation}
+where $W_e(S) = \sum_{e':\, \forall j \in S,\, e'_j < e_j} w(e')$ and $\widetilde{D}_e(S) = \sum_{j < L,\, j \notin S} 2^{L-1-j} W_e(S \cap \{0, \dots, j-1\})$. Furthermore, $f_w(1, 1) = \sum_{e \in \mathcal{C}(c, E)} p_w(e)^2 \ge 1 / |\mathcal{C}(c, E)|$, with equality if and only if $p_w$ is uniform.
+\end{theorem}
+\begin{proof}
+Weighting each target $e$ by $p_w(e) = w(e)/W$ and replacing uniform counts $A_e(S)/N$ with weighted measures $W_e(S)/W$ yields $f_w(m, v)$ directly by Inclusion--Exclusion. For $m = v = 1$, a same-leaf signature covers $e$ iff $e' \ge e$ coordinate-wise; because $\mathcal{C}(c, E)$ is a Sperner antichain ($\sum e'_j = \sum e_j = E$), $e' \ge e \iff e' = e$, so $f_w(1, 1) = \sum_e p_w(e)^2$. By Cauchy--Schwarz, $\sum_e p_w(e)^2 \ge (\sum_e p_w(e))^2 / N = 1/N$, uniquely minimized at uniform $p_w(e) \equiv 1/N$.
+\end{proof}
+
+\begin{remark}[Dependence on occupancy]
+Theorem~\ref{thm:bgs1} addresses the single same-leaf term. The full score averages over other occupancies and branch locations. The tested tilt gains $0.9657$ raw coverage bits for \texttt{128s} ($Q/2^{h+b}=2$) and $1.2393$ for the $K=2$, $Q=2^{40}$ example ($Q/2^{h+b}=16$). These observations concern the specified distributions.
+\end{remark}
+
+\begin{theorem}[Exact Weighted Pairwise Transition Matrix ($\BGSFive$ and $\BGSOne+\BGSFive$)]
+\label{thm:bgs5}
+Let two adjacent inner layers share $\mathcal{C}_{\text{pair}} = \mathcal{C}(c \| c, 2E)$ under positive integer weights $w \| w$ with total weight $W_{\text{pair}} = \sum_{e \in \mathcal{C}_{\text{pair}}} w(e)$ (reducing to $N_2$ when $w \equiv 1$). Given $q$ signatures in a bucket, $j_{\text{in}} \ge 1$ of which enter the target's Layer-$1$ owner tree, let $T^{(2)}_q[j_{\text{in}}, j_{\text{out}}]$ be the exact probability that both layers are covered and $j_{\text{out}}$ of the $q$ signatures enter the target's Layer-$3$ owner tree. Then as an exact identity in $\mathbb{Q}[y]$,
+\begin{equation}
+  \sum_{j_{\text{out}} = 0}^q T^{(2)}_q[j_{\text{in}}, j_{\text{out}}]\, y^{j_{\text{out}}} = \frac{1}{W_{\text{pair}}} \sum_{e \in \mathcal{C}_{\text{pair}}} w(e) \sum_{S \subseteq \{0, \dots, 2L+1\}} (-1)^{|S|}\, P_{\text{in}}(e, S; y)^{j_{\text{in}}}\, P_{\text{out}}(e, S; y)^{q - j_{\text{in}}},
+\end{equation}
+where $P_{\text{in}}(e, S; y) = p_{0,\text{in}} + p_{1,\text{in}} y$ and $P_{\text{out}}(e, S; y) = p_{0,\text{out}} + p_{1,\text{out}} y$ are the exact linear generating functions over the $t^2$ equiprobable leaf-index pairs $(\ell_1, \ell_2) \in \{0, \dots, t-1\}^2$ weighted by $W_e(S \cap \mathsf{chk})/W_{\text{pair}}$, with $y$ marking $\ell_2 = \ell_2^*$ and Layer-$2$ coordinates active iff $\ell_1 = \ell_1^*$.
+\end{theorem}
+\begin{proof}
+Fix target codeword $e \in \mathcal{C}_{\text{pair}}$ (probability $w(e)/W_{\text{pair}}$) and $(\ell_1^*, \ell_2^*) = (0, 0)$ by symmetry. Conditioned on $e$ and a forbidden subset $S \subseteq \{0, \dots, 2L+1\}$, the $q$ prior signatures independently draw $(\ell_1, \ell_2)$ uniformly and $e' \in \mathcal{C}_{\text{pair}}$ with probability $w(e')/W_{\text{pair}}$. Every signature enters the target's Layer-$2$ owner iff $\ell_1 = 0$ and enters Layer-$3$ iff $\ell_2 = 0$, regardless of whether it entered Layer-$1$. For each $(\ell_1, \ell_2)$, let $\mathsf{unc}$ denote depths unconditionally exposed by branching and $\mathsf{chk}$ depths tested via $e'_j < e_j$; the signature avoids covering $S$ iff $S \cap \mathsf{unc} = \emptyset$ and $e'_j < e_j$ for all $j \in S \cap \mathsf{chk}$ (weighted probability $W_e(S \cap \mathsf{chk})/W_{\text{pair}}$). Grouping over $(\ell_1, \ell_2)$ by $\mathbf{1}[\ell_2 = 0]$ yields $P_{\text{in}}$ and $P_{\text{out}}$, and Inclusion--Exclusion over $S$ yields the identity.
+\end{proof}
+
+\begin{table}[t]
+\centering
+\caption{Raw coverage scores for six tested geometries and coupling widths 1, 2 and 3. The bundled program evaluates transition formulas in floating point with finite cutoffs. All 18 scores round as shown. Each row's layer count is divisible by six.}
+\label{tab:bgs5_6code}
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllrrrrr@{}}
+\toprule
+$L$ & $c$, $E$ & $(\log_2Q,K,b,u,r)$ & $k=1$ & $k=2$ & $k=3$ & $\Delta_{1\to2}$ & $\Delta_{2\to3}$ \\
+\midrule
+2 & $[1,1,2], E=2$ & $(64,6,1,2,6)$ & 120.3029 & \textbf{123.5116} & 123.3237 & $+3.2086$ & $-0.1879$ \\
+2 & $[1,2,2], E=2$ & $(64,6,1,2,6)$ & 126.3585 & \textbf{128.3086} & 128.2069 & $+1.9501$ & $-0.1017$ \\
+3 & $[0,1,1,2], E=2$ & $(40,1,6,3,18)$ & 44.4604 & \textbf{45.4014} & 45.2581 & $+0.9410$ & $-0.1433$ \\
+4 & $[0,1,1,1,2], E=2$ & $(40,1,6,3,24)$ & 108.5952 & \textbf{109.6225} & 109.1668 & $+1.0274$ & $-0.4557$ \\
+4 & $[0,0,1,1,2], E=2$ & $(40,1,6,3,24)$ & 104.6540 & \textbf{106.2227} & 105.3814 & $+1.5687$ & $-0.8413$ \\
+\midrule
+4 & $[0,1,1,1,1], E=2$ & $(40,1,6,3,24)$ (flat) & \textbf{103.6635} & 103.0360 & 102.3813 & $-0.6275$ & $-0.6547$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{remark}[Scope of the $k_{\text{couple}} = 2$ Peak and 3-Way Interaction]
+In Table~\ref{tab:bgs5_6code} pairwise coupling gives the largest score among the three tested widths for the five leaf-heavy codes. The flat control favors single layers. For odd $r$, write the conditional survival vector as $T_q^{(1)}(T_q^{(2)})^{(r-1)/2}\mathbf 1$ under the C encoder's outer-singleton convention. Interchanging the order can change the score. These numerical comparisons concern the listed geometries and coupling widths.
+\end{remark}
+
+\subsection{Covered encodings, signing randomness, and security bounds}
+
+\paragraph{Signing and oracle interfaces.}
+The full-signature results in this section concern $d>0$ at a fixed backend and parameter profile, with independent, uniform key-generation seeds. Generate independent keys for different profiles and bind each key to its profile at provisioning (Section~\ref{sec:lean-wire}). The caller supplies a 16-byte string $a=\mathsf{opt\_rand}$. The signer computes $R=\PRF_{\mathrm{msg}}(\SKprf,a,M)$, obtains a 32-byte digest $D=H_{\rm msg}(\PKseed,\PKroot,R,M)$, and takes the first accepted 32-bit counter. Verification checks the supplied counter for acceptance. The standalone FTS driver sets $R=0$ and has a different security interface.
+
+At a fixed parameter profile, encoder row $x=(D,c)$ consists of $b_0$ blocks of 16 bytes each, where $b_0$ is the profile's block count. For block $j$, both backends hash the 40 bytes
+\[
+   D\;\|\;\operatorname{BE32}(c)\;\|\;\operatorname{BE32}(j)
+\]
+and take the first 16 digest bytes. SHA-256 uses its ordinary IV; the Keccak backend uses Keccak-256 padding. There is no public seed in this block input. The first four bytes of block zero give the threshold test. The signer may defer computing subsequent blocks until that test passes. The ideal experiments below give each distinct block input an independent uniform output and give $H_{\rm msg}$ an independent, random, tuple-indexed 256-bit output. These assumptions cover the mathematical interfaces. The implemented long-message prehash, domain tags and shared underlying hashes require a separate instantiation argument. No signature bytes change in this analysis.
+
+\begin{lemma}[Distribution of a fresh accepted row]
+\label{lem:rej}
+Suppose a fresh encoder row is uniform. Its disjoint fields encode the threshold value $v$, address, path indices, and a rank $z$ of width $e=\lceil\log_2 W_{\rm tot}\rceil$. Acceptance requires $v<\delta$ and $z<W_{\rm tot}$, with probability $\alpha=(\delta/2^{32})(W_{\rm tot}/2^e)$. Conditional on acceptance, the address and paths retain their independent uniform distributions, and $z$ is an independent uniform rank in $[0,W_{\rm tot})$. Repeated fresh rows at successive counters give the same accepted law at the first success, conditional on success before exhaustion.
+\end{lemma}
+\begin{proof}
+The two tests refer to disjoint uniform fields. Mixed-radix division of the accepted rank is a bijection onto the product of component rank sets; unranking gives the specified uniform or weighted law. With odd $r$ and pairwise coupling the implementation takes a singleton at layer zero and then consecutive pairs. Earlier counter rejections involve only other rows.
+\end{proof}
+
+\paragraph{Repeat-aware adaptive covered-encoding resistance (ACER).}
+The challenger gives $\PKseed$ to the adversary, which chooses $\PKroot$. A signing query supplies $(a,M)$, with the same interface or randomness policy as the signer. The challenger maintains a table $F$. On the first occurrence of $(a,M)$ it samples and caches a uniform $n_R$-byte $R$; on every later occurrence it returns the same entry. Independent first draws at distinct inputs may coincide. With the public digest and encoder functions it computes $D$ and the first accepted counter, returning $(R,c,D,X)$ on success, where $X$ is the parsed accepted encoding, and a failure indication on exhaustion. Giving the simulator $D$ and $X$ explicitly accounts for the digest and encoder work already done by the challenger. Replays reproduce the same result. The transcript $T$ contains the parsed encodings of successful queries. A win consists of $(M^*,R^*,c^*)$ with a message never submitted for signing and an accepted row whose required openings are covered by $T$. The C interface has $n_R=16$. The game can also be defined for a distinct scheme with a different randomizer width.
+
+\begin{theorem}[Covered branch of full-signature unforgeability]
+\label{thm:eufcma}
+For an EUF-CMA adversary with classical signing access, let $U$ be the probability of a valid fresh-message forgery with an uncovered encoding in the signing game with $\PRF_{\rm msg}$ replaced by the cached random function above. With all other public and secret algorithms as specified,
+\begin{equation}
+ \Pr[\mathrm{forge}]\ \le\ \epsilon_{\rm msg}
+       +\Adv^{\mathsf{ACER}}(\mathcal B)+ U .
+ \label{eq:std_bound}
+\end{equation}
+Here $\epsilon_{\rm msg}$ is the distinguishing advantage for the actual keyed message-randomizer interface in the same public-hash environment. A quantum adversary requires the corresponding quantum-computational assumption, still with classical signing access. Theorem~\ref{thm:uncovered} bounds one contribution to $U$ for classical queries to an ideal tweakable hash.
+\end{theorem}
+\begin{proof}
+A PRF distinguisher uses its challenge oracle only to obtain $R$ for signing. A random function gives a fresh draw once per distinct input and repeats the draw for the same input, even when the caller fixes $a$. In this switched game, split successful forgeries by coverage. For the covered event, $\mathcal B$ receives the ACER public seed, samples the independent tree secret seed and computes the honest public root. It submits that root and forwards signing inputs. Given $(R,c,D,X)$, it computes the tree signature for $X$ using its tree seed, without further digest or encoder queries. It propagates both encoder failure and failure of any subsequent WOTS counter search. Its simulated full-signature transcript therefore has the switched game's law. Every encoding actually returned in a full signature is in the ACER transcript, even if the latter also records an encoding for which WOTS signing subsequently failed. Coverage is monotone under this inclusion. The simulator outputs the message, randomizer and counter from the forgery. The complementary event has probability $U$. The reduction also pays for honest key generation, tree signing, and consistency with its public oracles. Those costs must be charged when converting resource bounds to a concrete claim.
+\end{proof}
+
+\begin{theorem}[Ideal classical ACER and independent static quantum search]
+\label{thm:acer}
+Take $Q$ as the maximum number of signing queries. For $T_Q$ formed by $Q$ independent, honestly distributed accepted encodings, define $p(T_Q)$ as the probability that a fresh uniform row both passes the tests and is covered by $T_Q$. Use any verified upper bound $\beta_Q\geq\mathbb E[p(T_Q)]$, with numerical truncation and tail allowances included. In the coverage model one can take $\beta_Q=\alpha p_{\rm cov}(Q)$ when $p_{\rm cov}$ bounds conditional coverage for that profile.
+
+\emph{(a) Adaptive classical ACER.} In the ideal oracle experiment above, let $q$ be a worst-case upper bound on the adversary's total classical digest and encoder-block queries, excluding the final verifier evaluation. Let $A=2^{8n_R}$, $B=2^{256}$ and let $a_m$ count distinct signing inputs $(a,m)$ at message $m$. The expectation below uses the signing inputs chosen in the ideal-oracle game, before imposing any proof abort. The bound is capped at one.
+\begin{align}
+ \Adv^{\mathsf{ACER,ROM}}(\mathcal B)
+ &\le \frac{\mathbb E[\sum_m\binom{a_m}{2}]}{A}
+       +\frac{\binom{Q+q+1}{2}}{B}
+       +Qq(A^{-1}+B^{-1}) \nonumber\\
+ &\quad + Q(1-\alpha)^{2^{32}}+(q+1)\beta_Q .
+ \label{eq:acer_rom}
+\end{align}
+
+\emph{(b) Independent static search.} Give a quantum algorithm the complete $T_Q$ and a fresh ideal encoder independent of $T_Q$. Its goal is to output a row $(D,c)$ in that fresh oracle satisfying the predicate above. It may choose the digest directly and make at most $q$ coherent encoder-block queries on every execution. Then
+\begin{equation}
+ \Pr[\mathrm{static\ search\ wins}]\le
+     \min\{1,(2q+1)^2\beta_Q\}.
+ \label{eq:acer_na_qrom}
+\end{equation}
+Side information and other oracle tables may be included if independent of the fresh encoder conditional on $T_Q$. Part (b) concerns an independent-table search experiment; an interleaved signing oracle is outside its hypotheses.
+\end{theorem}
+\begin{proof}
+\emph{(a)} A signing response also discloses the digest and the accepted encoding used by the signing simulator. Replays of identical inputs disclose the cached result. Before a first call on a new $(a,m)$, the new randomizer is uniform. If $s$ previous distinct inputs used that message, the conditional chance of repeating a previous randomizer is at most $s/A$. Summing predictable conditional bounds gives the first term, including for adaptive message choices. For distinct digest inputs the lazy-sampled outputs have collision probability at most the second term, counting the final fresh message. In a fresh-input signing hybrid, presample the accepted row and the sequence of rejected rows of a new digest slice according to the first-success law. Equivalently, first draw the exhaustion flag of a full counter sequence; a slice without a success contributes at most $(1-\alpha)^{2^{32}}$. Couple the real and presampled slices at each first call. The two views agree until a collision or a prior external query already addressed the signing digest input or a block under the proposed signing digest. The former guesses the new $R$ at the known message and the latter guesses the fresh $D$. The chance over the run is at most $Qq(A^{-1}+B^{-1})$. This argument bounds the probability of the first discrepancy, so exhaustion on adversarially prequeried slices is covered by that same discrepancy term.
+
+For the remaining success event one may presample $Q$ independent accepted encodings, using the next one on each new signing input. On every execution, including one stopped adaptively, its successful encodings are a subset of this padded transcript. Adding unused encodings can only enlarge coverage. Write the other encoder rows as an independent base table, overwriting the assigned signing slices only for signing consistency. Without a digest collision, the fresh forgery uses a digest distinct from every signed one. When a new base row is first touched, its complete unexposed value has the honest uniform law conditional on $T_Q$ and the past; later queries to that row use its original value. Thus at most $q$ first touches and one final new row can give a successful fresh output. The chance is at most $(q+1)\mathbb E[p(T_Q)]$ by a union bound, even though subsequent messages and queries may depend on earlier signatures. Bounds for base-table events are taken before discarding executions with discrepancies.
+
+\emph{(b)} Fix $T_Q$ and write $p=p(T_Q)$. For $0<p<1$, independently mark each row with probability $p$. Prepare two independent values for each row, one drawn conditional on missing the predicate, the other conditional on hitting it. A table using the latter value precisely on marked rows has the honest distribution. Compare it with the table using the miss value everywhere. In the comparison run the query state is independent of the marks. The expected squared norm on active, marked row addresses is at most $p$ at each query, including a query specifying any block index. Earlier measurements may be purified; after a branch stops, any remaining query slots act identically in both runs. The two oracle unitaries agree off this projection; on it their difference has norm at most two. Telescoping the $q$ queries and applying the triangle inequality in root-mean-square norm bounds the final state difference by $2q\sqrt p$. In the comparison run the final output names a marked row with probability $p$. Projecting the two final states onto this output event bounds the honest success amplitude in root-mean-square norm by $(2q+1)\sqrt p$. Squaring and averaging over $T_Q$ proves the result, with $p=0,1$ immediate. This is a fixed-predicate search argument in the sense of~\cite{Zhandry2019}.
+\end{proof}
+
+\begin{remark}[Adaptive quantum signing]
+\label{rem:o2h_barrier}
+The semi-classical O2H theorem bounds distinguishing advantage by $2\sqrt{(d_q+1)P_{\rm find}}$ for its coupled oracles and punctured experiment at depth $d_q$~\cite[Theorem~1]{AmbainisHamburgUnruh2019}. In adaptive signing, future punctures depend on later messages and their reveal times. A missed measurement also changes a quantum query state. An adaptive simulation and a bound on its actual $P_{\rm find}$ are missing. Substituting a classical hit probability into this expression cannot certify a query threshold. A hypothetical 32-byte $R$ would enlarge signatures by 16 bytes and change $A$ to $2^{256}$ in the classical ACER calculation. It would leave this adaptive quantum proof obligation in place.
+\end{remark}
+
+\paragraph{Canonical tree evaluations.}
+Fix a full-signature profile with finite, unambiguously serialized addresses and a fixed public seed. In this classical ideal experiment $\mathsf{TH}(\PKseed,\ADRS,x)$ is a random function with 128-bit outputs, independent of the digest, encoder and cached message randomizer. Different address types index disjoint cells. Compute the honest FTS and XMSS roots for every legal tree address using a single honest tree secret. Record the distinct input/output pairs at each non-counter tweak $v$ in a finite list $L_v$. This conceptual evaluation uses the same deterministic chain endpoints and tree hashes as key generation and signing. It does not depend on messages, selected openings, or WOTS counters. In particular, for each WOTS keypair $v$ the canonical message $m_v$ is the FTS root at its address or the child XMSS root at the preceding layer. At this keypair let $y_v$ be the first accepted output among the counter inputs $(m_v,c)$ for $0\le c<2^{32}$, or $\bot$ on exhaustion. With $(w,\ell)=(16,32)$ or $(256,16)$ the digit map is a bijection on the 128-bit output. Equality of accepted vectors is therefore equality of digests.
+
+\begin{theorem}[Wrong-input matches at a canonical tree tweak]
+\label{thm:uncovered}
+Let $J\ge 1$ be a deterministic upper bound on the number of distinct output values in any $L_v$. Let $\mathsf{Alt}$ be the event that a classical adversary or the final verifier makes one of the following queries at the honest public seed:
+\begin{enumerate}
+\item at a non-counter tweak $v$, an input absent from $L_v$ returns an output present in $L_v$;
+\item at a WOTS counter tweak $v$, a query $(m,c)$ with $m\ne m_v$ returns $y_v\ne\bot$.
+\end{enumerate}
+Denote by $q_{\rm TH}$ and $V_{\rm TH}$ worst-case bounds on the number of their respective tweakable-hash queries. Let $U_{\rm open}$ be the switched-game probability of a valid fresh-message forgery with an uncovered encoding and no event $\mathsf{Alt}$. Then
+\begin{equation}
+ \Pr[\mathsf{Alt}]\le \min\{1,J(q_{\rm TH}+V_{\rm TH})/2^{128}\},
+ \qquad U_{\rm ROM}\le \Pr[\mathsf{Alt}]+U_{\rm open}.
+ \label{eq:uncovered_rom}
+\end{equation}
+\end{theorem}
+\begin{proof}
+Expose the secret seed and the canonical non-counter evaluation record for this calculation. Sampling a random function on the finite canonical graph amounts to lazy evaluation in topological order. Given the full record of inputs and answers, all cells outside the record retain independent uniform values. The record fixes $m_v$ for every WOTS address independently of the counter oracle. Next expose every canonical counter slice $\{\mathsf{TH}(\PKseed,v,m_v,c)\}_c$. This fixes $y_v$, including $\bot$ on an exhausted slice. All remaining counter cells are independent uniform values. Every honest signing operation uses only the exposed tree records and canonical slices. Additional independent public interfaces can select addresses or messages adaptively.
+
+On any first query to an unexposed cell, condition on the records and the history just before its answer. The non-counter target set then has at most $J$ elements. For a different WOTS message there is at most one target at that keypair, even if the query precedes its first use for signing. The two conditional hit probabilities are at most $J2^{-128}$ and $2^{-128}$, respectively. Repeat queries are charged at first use. A union bound over the adversary and final verifier proves the first inequality. Splitting the uncovered success event proves the second. This argument reveals the canonical records solely to bound $\mathsf{Alt}$; it makes no secrecy claim about those records in the revealed experiment.
+\end{proof}
+
+For each of the two $h=30,d=3$ profiles of 4,096 and 4,112 bytes considered separately, $J=1$. Their layer, instance and tree indices fit the 8-, 8- and 64-bit fields used in their respective tweaks. The WOTS chain/step, XMSS tree height/node and root-combiner round/node identify distinct calls within type. In FTS, bucket, inner layer and owner fit the disjoint fields in $(b_{\rm idx}\ll16)\mathbin{|}(\mathrm{lay}\ll9)\mathbin{|}\mathrm{owner}$. The initial-owner tree uses the reserved bit \texttt{0x8000} and the bucket tree uses \texttt{0xFFFF0000}. Inner leaf chains set bit 20 of the chain field. Edge-chain domain, depth and node occupy disjoint fields, and each step has its own index. Repeated construction at an identical tweak evaluates the same canonical input. These checks apply to the named geometries; a new packing or profile requires checking its ranges.
+
+\begin{remark}[Authentic openings and remaining obligations]
+\label{rem:open_obligations}
+An honest verification can compute chain values from a previously returned signature. Counting every such value as a fresh guess would charge events that occur with certainty. Section~\ref{sec:lean-wire} defines which graph locations are available from returned openings and identifies a verifier call that supplies an authentic missing operand when the stated visit and hash-match events are absent. Turning this structural result into a bound on $U_{\rm open}$ still requires a probability argument for the signing transcript and public queries. The earlier wrong-input argument alone gives no such estimate, even in the classical ideal experiment. Related WOTS analyses specify the primitive games to which their bounds apply~\cite{HulsingKudinov2022,WOTSC2022}.
+\end{remark}
+
+\begin{corollary}[Quantified classical terms and independent static quantum search]
+\label{cor:concrete}
+Model the public message-randomizer primitive as an independent random function $P(k,a,M)$ evaluated by the signer at a uniformly sampled 128-bit key. With at most $q_{\rm prf}$ classical public queries to $P$, the message-randomizer switch costs at most $q_{\rm prf}/2^{128}$. Indeed, in the switched game the signer's cached table is independent of its unused key. The views can be coupled until a public query names that key. Combining Theorems~\ref{thm:eufcma}, \ref{thm:acer}(a), and~\ref{thm:uncovered} for $J=1$ gives
+\begin{equation}
+ \Pr[\mathrm{forge}] \le \min\!\left\{1,\frac{q_{\rm prf}+q_{\rm TH}+V_{\rm TH}}{2^{128}}
+       +\Adv^{\mathsf{ACER,ROM}}(\mathcal B)+U_{\rm open}\right\}.
+ \label{eq:e2e_classical_rom}
+\end{equation}
+The $q$ in~\eqref{eq:acer_rom} counts external digest and encoder-block queries. The signing challenger supplies the simulator with the accepted encoding as specified above.
+
+For $n_R=16$, $Q=2^{40}$, $q_{\rm prf},q,q_{\rm TH}\le 2^{64}$, $\beta_Q\le 2^{-128.002}$ and $Q(1-\alpha)^{2^{32}}\le 2^{-64}$, the sum of the quantified terms is below $5.960465\times10^{-8}$. For the 4,096-byte profile the verifier makes at most $1{,}083$ logical tweakable-hash calls: $327$ for the FTS and $756$ for the three XMSS layers. The 4,112-byte profile uses $249+756=1{,}005$. Each layer's WOTS public-key compression counts as one logical query here. The SHA-256 compression counts are given separately in the performance tables. The probability bound still includes $U_{\rm open}$. In the independent static quantum experiment alone, setting $\beta_Q=2^{-128.002}$ gives about $0.24965$ at $q=2^{62}$. At $q=2^{64}$ the expression is about $3.99446$ before the probability cap and hence gives the bound one.
+\end{corollary}
+
+\begin{lemma}[Collision witnesses for the fixed backends]
+Let $H$ be the implemented SHA-256 or Keccak-256 function. At one public key, the verifier identifies $M$ by $(\mathrm{0x03},M)$ through 207 bytes and by $(\mathrm{0x04},H(M))$ thereafter. The signing randomizer takes the literal through 223 bytes (tag $\mathrm{0x01}$) and the prehash thereafter (tag $\mathrm{0x02}$). The bounded-input game accepts an arbitrary 32-byte representative for the case where both functions use the prehash. A literal of 208--223 bytes and a representative equal to its prehash thus share a verification identity but have different randomizer inputs. Measure freshness by verification identity across all signing attempts, including failures.
+
+If a fresh identity reproduces the outer message digest of an earlier attempt, it gives a full 256-bit collision in $H$. If the final verifier makes either wrong-input match in Theorem~\ref{thm:uncovered}, recomputing the canonical evaluation gives a collision in the first 128 bits of $H$.
+\end{lemma}
+\begin{proof}
+The outer digest input contains its tag, the fixed-width fields $R,\PKseed,\PKroot$, and the literal or prehash. Different verification identities give distinct inputs even if $R$ changes. At a fixed tree tweak, different payloads likewise give distinct hash inputs. This includes a different WOTS message and its counter when the canonical search succeeded. The tree functions retain the first 16 output bytes, so an output match witnesses equality of that prefix. A reduction using these witnesses pays for the honest signing and canonical recomputation.
+\end{proof}
+
+For a fixed public key and verification identity, the 16-byte $R$ gives at most $2^{128}$ possible digests. A uniform 256-bit string lands outside this set with probability at least $1-2^{-128}$, giving the same lower bound on statistical distance. This counting argument supplies no efficient forgery. Bounding adaptive coverage by a distinct digest and recovery of an authentic opening beyond those derivable by hashing earlier disclosures forward remain necessary for a concrete fixed-backend security bound.
+
+\begin{remark}[Scope of the reported bits]
+\label{rem:model_vs_e2e}
+The tables report modeled accepted-coverage scores $-\log_2(\alpha p_{\rm cov}(Q))$. A certified upper bound on this probability supplies $\beta_Q$ in Theorem~\ref{thm:acer}. Corollary~\ref{cor:concrete} states the terms this quantifies for classical forgery. An end-to-end numerical bound still requires control of $U_{\rm open}$.
+\end{remark}
+
+\subsection{A machine-checked verifier and signing history}
+\label{sec:lean-wire}
+
+The theorem covers the 4,096-byte tilted profile ($K=2$, $r=11$, $\delta=41{,}984$) and the 4,112-byte tilted-pair profile ($K=1$, $r=24$, $\delta=24{,}832$). It uses functional models of SHA-256 and legacy Keccak-256 with the implementation's byte encodings. The modeled verifier decodes the message, public key and signature. Each of its three 676-byte hypertree slices contains a counter, 32 chain words and ten XMSS siblings. The fixed-seed signing traversal computes all 128 or 129 FTS words, respectively. Serializing and reading these words reconstructs the FTS root passed to the first counter. The next two counters take the preceding XMSS root, and the verifier checks the final root against the public key.
+
+For a history $T$, let $\mathcal K(T)$ denote the graph locations available from the public root and the fields of successful responses by forward application of public hash rules. Locations retain their physical addresses and ordered operands, so a sibling disclosed at one leaf can participate in a different path in the same tree. At a given WOTS keypair and chain, position $p\in\{0,\ldots,15\}$ is in this closure exactly when a previous successful record disclosed a position $p'\le p$ there. Chance equalities of words at different locations and informed guesses of hidden values require separate computational analysis.
+
+\begin{theorem}[Fixed-profile classification in Lean]
+\label{thm:lean-wire}
+Fix either named profile, a backend and an honestly generated model public key. For each successful signing attempt, assume a receipt identifying its staged bytes with a verified response under this key and profile, and its signing address with the address decoded from that response. If the public-wire verifier accepts a candidate, at least one of the following holds.
+\begin{enumerate}
+\item Each required private FTS site was visited in a successful prior signature. This is a necessary test for structural coverage, and a positive test can include incomplete openings.
+\item An ordinary hash call matches the canonical output at its physical address on a different input.
+\item At a previously used WOTS keypair, the candidate counter hash on a different child message matches the counter digest for the genuine child.
+\item A selected verifier call supplies a canonical operand at a location outside $\mathcal K(T)$. Its output equals the canonical word at a location in a target list drawn from the public root and prior successful responses.
+\end{enumerate}
+For $s$ successful responses, the list has at most $1+254s$ entries for 4,096 bytes and $1+255s$ for 4,112 bytes, counting duplicates.
+\end{theorem}
+\begin{proof}
+The accompanying release includes the Lean proofs, the matching C snapshot and the commands for replaying the checks. The Lean declaration \nolinkurl{Meridian.FourStageSecurity.classify_public_wire} is in \nolinkurl{MeridianFourStage.lean}. The proof identifies each stage's reachable rules by the 22-byte address and checks the order of its operands. The 1,504 ordinary rules per selected WOTS/XMSS site comprise 480 chain steps, one WOTS public-key compression and 1,023 internal tree nodes. The domain-7 counters link these sites to their child roots. Starting at the published root, the proof follows authentication paths and reconstructs previously used child roots from disclosures in their own earlier signatures. The target list counts one public root, 126 WOTS/XMSS words per successful response, and 128 or 129 FTS words. Failed attempts add no returned words in the modeled API.
+\end{proof}
+
+\paragraph{A finite fixed-hash coverage check.}
+For each profile and backend we enumerated $2^{20}$ encoder inputs. The 32-byte digest was the zero-extended big-endian encoding of an integer from 0 through 65,535, and the counter ranged from 0 through 15. At 4,096 bytes SHA-256 and Keccak-256 accepted 4 and 12 pairs, respectively. At 4,112 bytes they accepted 3 and 6. Each accepted pair had a distinct address within its own run. Native C, forced-scalar C and an independent implementation agreed. Lean proves that this address uniqueness excludes a covered fresh digest when the candidate and every returned row belong to the same enumerated set, including adaptive choices within it. General signing transcripts can contain rows outside the set. Likewise, the target-list size in Theorem~\ref{thm:lean-wire} counts locations whose values depend on the signing key. A probability bound for inverting one of these targets must account for that dependence and for the public hash queries.
+
+\paragraph{Why profiles need independent keys.}
+The C API takes the scheme separately from the key. Its key structures carry seed and root fields without a profile identifier. In honest Keccak signing histories using the same key in both profiles, 98 shared FTS addresses had different input and output bytes. One bottom-layer WOTS keypair signed two distinct 16-byte child roots and disclosed different positions on all 32 chains. This invalidates the single-child assumption used for that keypair. The observation comes from honest signatures and supplies no forgery. The SHA-256 sample showed no conflict among 311 common ordinary sites, which establishes no general cross-profile guarantee. Using independent keys per profile preserves the scope of the theorem with the existing wire format.
+
+\paragraph{Implementation evidence and open bounds.}
+All 96 Lean modules passed kernel replay. Across the four profile/backend combinations, 164 successful C signatures produced 170,724 ordinary evaluations and 492 counter evaluations. In four representative captures the public-wire model matched all 16 stage roots and 12 counter digests. These checks give evidence for the receipt and byte-binding assumptions. Proving that every well-defined compiled C signing and verification path implements the modeled reads and writes remains open, including cache and worker paths. For the fixed hashes, adaptive coverage on unrestricted rows, recovery of undisclosed operands, and wrong-input matches at key-dependent targets still require computational bounds. A full forgery bound must also account for digest reuse, the message randomizer and prehash, and their use of the same underlying hash. The static quantum result in Theorem~\ref{thm:acer}(b) leaves adaptive quantum public queries and signing histories open.
+
+\section{Parameter frontiers and numerical precision}
+
+The tables report modeled coverage scores, expected signing work (SG), key-generation work (KG) and verification work (VF). We retain the three highest set bits of the candidate threshold $\delta$ under the upstream convention and require adjusted coverage at least $128.002$ bits and a counter-exhaustion score of at least $64$. The upstream CSV comparison uses its published precision. Our audits use exact rational local kernels with floating-point occupancy aggregation and explicit tail bounds. The $4{,}112$-byte case also has an 80-digit end-to-end evaluation and an independent directed-rounding interval narrower than $2.6\times10^{-25}$ bits. Standalone FTS scores assume uniform thinning across $2^h$ addresses at $Q=2^{64}$. The standalone C timing measures a fixed address. The $2{,}044$-byte profile is four bytes below two KiB and 44 bytes above 2,000. The $4{,}096$-byte profile is exactly four KiB.
+
+\begin{table}[t]
+\centering
+\caption{Minimum-size search with $\mathsf{sg}\le2^{27}$ and $d\ge2$. Size and differences are in bytes. Up is the pinned upstream minimum at the same $Q,w$. Ung.\ is the local unguarded control. The upstream $w=16$ row at each size is the fastest signer tied at that minimum~\cite{BlockstreamSPHINCS2026}. For the three smaller budgets the heavy profile saves 64 bytes at the same KG as upstream.}
+\label{tab:minsize}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}rlrrrlrrrrr@{}}
+\toprule
+$\log_2Q$ & Variant ($w$) & Bytes & $\Delta$Up & $\Delta$Ung. & $(h,d,L,r,b,u)$ & KG & SG & VF & $\rho$ & Bits \\
+\midrule
+20 & Upstream (16) & 2,108 & --- & --- & $(20,2,8,5,1,0)$ & 534,527 & 32,900,414 & 787 & 0.3733 & 128.008 \\
+20 & Unguarded (16) & 2,076 & $-32$ & --- & $(24,2,7,5,0,0)$ & 2.14M & 30,246,628 & 865 & 0.4167 & 128.0095 \\
+20 & Light (16) & 2,060 & $-48$ & $-16$ & $(22,2,7,4,4,5)$ & 1.07M & 51,374,843 & 898 & 0.4359 & 128.0052 \\
+20 & Heavy (16) & 2,044 & $-64$ & $-32$ & $(20,2,7,4,4,6)$ & 534,527 & 62,741,055 & 1,046 & 0.5117 & 128.0336 \\
+20 & Heavy (256) & 1,532 & $-64$ & $-32$ & $(20,2,7,4,4,6)$ & 4,200,447 & 70,072,465 & 4,638 & 3.0274 & 128.0336 \\
+\midrule
+24 & Upstream (16) & 2,172 & --- & --- & $(24,2,8,5,1,0)$ & 2,138,111 & 36,107,580 & 791 & 0.3642 & 128.008 \\
+24 & Unguarded (16) & 2,140 & $-32$ & --- & $(26,2,7,5,2,0)$ & 4.28M & 39,516,909 & 869 & 0.4061 & 128.0095 \\
+24 & Light (16) & 2,124 & $-48$ & $-16$ & $(26,2,7,4,4,5)$ & 4.28M & 57,789,177 & 902 & 0.4247 & 128.0052 \\
+24 & Heavy (16) & 2,108 & $-64$ & $-32$ & $(24,2,7,4,4,6)$ & 2,138,111 & 65,948,221 & 1,050 & 0.4981 & 128.0336 \\
+24 & Heavy (256) & 1,596 & $-64$ & $-32$ & $(24,2,7,4,4,6)$ & 16,801,791 & 95,275,151 & 4,642 & 2.9085 & 128.0336 \\
+\midrule
+28 & Upstream (16) & 2,236 & --- & --- & $(28,2,8,5,1,0)$ & 8,552,447 & 48,936,250 & 795 & 0.3555 & 128.008 \\
+28 & Light (16) & 2,188 & $-48$ & $-16$ & $(30,2,7,4,4,5)$ & 17.10M & 83,446,519 & 906 & 0.4141 & 128.0052 \\
+28 & Heavy (16) & 2,172 & $-64$ & $-32$ & $(28,2,7,4,4,6)$ & 8,552,447 & 78,776,891 & 1,054 & 0.4853 & 128.0336 \\
+\midrule
+40 & Guarded (16) & 2,492 & $-16$ & $0$ & $(32,2,6,7,6,3)$ & 34.21M & 126,831,922 & 926 & 0.3716 & 128.0496 \\
+40 & Guarded (256) & 2,144 & $-48$ & $-16$ & $(39,3,7,5,3,2)$ & 33.60M & 130,802,859 & 6,583 & 3.0704 & 128.1699 \\
+\midrule
+64 & Guarded (16) & 3,828 & --- & $0$ & $(60,4,7,5,4,5)$ & 17.10M & 105,924,189 & 1,455 & 0.3801 & 128.0565 \\
+64 & Guarded (256) & 3,064 & --- & $-16$ & $(60,5,7,5,4,5)$ & 16.80M & 121,515,252 & 10,685 & 3.4873 & 128.0565 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+At $Q=2^{20},2^{24},2^{28}$ the $w=16$ upstream controls use $K=1$, $c=[4,4,4,4,4,4,4,4,5]$, $E=11$ and $\delta=336$. The local heavy profiles use $c=[6,6,7,7,8,8,9,11]$, $E=22$, $c_b=[16]^4$, $E_b=32$, $c_u=[10]^6$, $E_u=30$ and $\delta=176$. The light $w=16$ profiles use $c=[5,5,6,6,6,7,7,9]$, $E=17$, $c_b=[8]^4$, $E_b=16$, $c_u=[6]^5$, $E_u=15$ and $\delta=164$. Each heavy profile has half the leading leaf-generation work of the corresponding light profile. At $Q=2^{64}$, $w=16$, guarding reduces expected signing work by $13.81\%$ relative to the same-size unguarded control ($122{,}889{,}303$).
+
+\begin{table}[t]
+\centering
+\caption{Report-bounded $Q=2^{40}$ hypertree profiles (first group) and standalone $Q=2^{64}$ FTS profiles. The report bounds are $\mathrm{KG}\le584{,}702$, $\mathrm{SG}\le4{,}436{,}400$, $\mathrm{VF}\le1{,}754$, and $\rho\le0.27915$. Hypertree VF uses the upstream full SHA-256 cost convention. Standalone VF and $\rho$ exclude the message hash and seed setup. Bits are adjusted modeled coverage scores.}
+\label{tab:repbnd}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Family & Variant & Bytes & $\delta$ & SG & VF & $\rho$ & Bits \\
+\midrule
+Upstream & $K=1$, uniform & 4,160 & 43,008 & 4,422,812 & 1,043 & 0.2507 & 128.0485 \\
+Paired & $K=1$, uniform & 4,128 & 34,944 & 4,371,304 & 1,036 & 0.2510 & 128.0045 \\
+Paired & $K=1$, tilted & 4,112 & 24,832 & 4,423,689 & 1,036 & 0.2519 & 128.0024 \\
+Uncoupled & $K=2$, uniform & 4,096 & 28,672 & 4,432,068 & 1,136 & 0.2773 & 128.1301 \\
+Uncoupled & $K=2$, tilted & 4,096 & 41,984 & 4,317,255 & 1,114 & 0.2720 & 128.0247 \\
+Uncoupled & Same, fixed threshold & 4,096 & 40,960 & 4,320,023 & 1,114 & 0.2720 & 128.0603 \\
+Uncoupled & $K=2$, low VF & 4,096 & 20,992 & 4,348,193 & 1,092 & 0.2666 & 128.0191 \\
+Uncoupled & $K=2$, low VF 2 & 4,096 & 57,344 & 4,377,441 & 1,092 & 0.2666 & 128.1923 \\
+Uncoupled & $K=2$, owner guard & 4,096 & 26,624 & 4,431,817 & 1,078 & 0.2632 & 128.0040 \\
+\midrule
+128s & Uniform & 1,012 & 311,296 & 157,180 & 295 & 0.2915 & 128.0328 \\
+128s & Tilted & 1,012 & 851,968 & 148,703 & 297 & 0.2935 & 128.0154 \\
+128s & Tapered and tilted & 1,012 & 1,376,256 & 155,963 & 297 & 0.2935 & 128.0508 \\
+\midrule
+128f & $K=7$, unpaired & 2,020 & 14,680,064 & 7,350 & 275 & 0.1361 & 128.0276 \\
+128f & $K=7$, paired & 2,020 & 138,477,568 & 7,106 & 275 & 0.1361 & 128.0024 \\
+128f & $K=6$, paired & 1,828 & $2^{32}$ & 12,101 & 242 & 0.1324 & 128.2696 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+The paired $K=1$ profiles use $r=24$, $b=6$ and $c=[0,1,1,1,2]$, $E=2$. The uniform profile uses $u=4$. The tilted profile uses $u=3$ and weights $[1,2,3,4,4]$. It saves 16 bytes for 52,385 additional expected signing operations relative to the uniform row at $\delta=34{,}944$. The earlier fixed uniform profile at $\delta=32{,}768$ uses 4,380,410 SG and scores 128.0973 bits.
+
+The \texttt{128s} profiles use $h=63$, $K=1$, $L=5$, $r=10$, $b=0$, $u=3$. Starting from $c=[3,3,3,3,3,6]$, $E=8$, weights $[2,3,4,4,4,4]$ gain $0.9657$ raw bits. The same weights with $c=[1,2,3,4,4,6]$, $E=9$ gain $2.0822$ raw bits relative to the original uniform code. The \texttt{128f} profiles use $h=66$, $L=2$, $r=5$, $u=2$, $c=[1,1,2]$, $E=2$. An outer singleton followed by two pairs increases the raw score by $2.5914$ bits at $K=7$, $b=1$ and by $3.4750$ bits at $K=6$, $b=2$, each against its own unpaired control. The compact control scores 128.0264 adjusted bits at 12,115 SG and 241 VF. Pairing increases its FTS verification cost by one SHA-256 compression. The standalone base geometries follow Ren and Yu~\cite{RenYu2026}.
+
+\paragraph{Thresholds and guards at $Q=2^{40}$.}
+For $K=2$, $h=30$, $d=3$, $w=16$, $L=4$, $r=11$, $b=6$, $u=3$, $c=[1,2,2,1,2]$, $E=3$, uniform weights yield 110.0288 raw bits and 4,484,619 SG, above the report limit. Weights $[1,3,4,4,4]$ increase the raw score to 111.2681 bits at the same graph cost and signature size. Threshold $41{,}984$ gives 128.0247 adjusted bits and 4,317,255 SG. Compared with the 4,160-byte upstream row, it saves 64 bytes and 105,557 expected signing operations and adds 71 verification operations. The uniform $E=4$ row also meets the bounds. The two unguarded 1,092-VF rows use $c=[1,1,2,1,2]$, weights $[2,3,4,4,4]$, and $c=[1,1,1,2,2]$, weights $[1,3,4,4,4]$, respectively. The 1,078-VF row uses $c=[0,1,1,2,2]$, $E=3$, weights $[1,3,4,4,4]$ and a uniform owner guard $c_u=[0,1,2]$, $E_u=1$. Its interval-checked score is 128.0040439990 bits. A separate 73-byte C verification counted 1,078 SHA-256 compressions.
+
+The uncoupled sweep enumerated 5,568 configurations. It found 87 passing results, all at 4,096 bytes. The highest relaxed score below that size was 127.455 bits at 4,064 bytes. The paired sweep enumerated 10,640 configurations (7,040 three-mechanism candidates and 3,600 controls) and scored 6,610 after cost filtering. With an outermost singleton for odd $r$ and uniform guard coordinates, 31 pass at 4,096 bytes and five at 4,112 bytes. The earlier convention yielded 34 at 4,096 bytes. No smaller paired configuration passed. The best relaxed paired score was 126.464 bits at 4,064 bytes. These limits describe the two finite grids. For the $K=1$, 4,112-byte profile the end-to-end evaluation gives 128.002419640965 adjusted bits.
+
+\section{C99 Reference Implementation, ARMv8 SHA-2 Acceleration, and Benchmarks}
+
+The reference uses C99, POSIX threads and an optional ARMv8 SHA-2 backend. It also implements Keccak-256 and SHAKE256. Threads parallelize leaf generation, FTS bucket construction and the search for the lowest valid counter. Verification is serial. The correctness driver covers 22 scheme/backend combinations (14 SHA-256 and eight Keccak). The benchmark driver pins 14 known-answer cases on the 73-byte message, including 12 SHA-256 and two Keccak cases. It checks a SHA-256 digest of the public seed, root, four-byte big-endian counter and complete signature. The two 4,096-byte thresholds accept the same counter on this vector, so there are 13 distinct digests. The suites include the tilted, paired 4,112-byte profile. The tables reproduce earlier fixed-input runs on the Apple M5 Pro. They use $\delta=160$ for the two light profiles, $1{,}310{,}720$ for tapered \texttt{128s}, $32{,}768$ for the uniform pair and $41{,}984$ for the 4,096-byte tilted profile.
+
+\begin{table}[t]
+\centering\small
+\caption{Key generation and signing, milliseconds per operation on Apple M5 Pro. Each pair is a single key generation and a single signing on a fixed 73-byte message. The first nine profiles use SHA-256. The final two use portable Keccak in both thread settings.}
+\label{tab:signbench}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{Scalar 1T} & \multicolumn{2}{c}{ARM SHA-2 1T} & \multicolumn{2}{c}{12T} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
+Profile & Bytes & KG & SG & KG & SG & KG & SG \\
+\midrule
+128f & 1,828 & 3.73 & 3.27 & 0.27 & 0.27 & 1.05 & 1.15 \\
+128s & 1,012 & 21.4 & 21.9 & 3.24 & 3.22 & 4.97 & 4.65 \\
+Q40 tilted & 4,096 & 74.9 & 595 & 11.6 & 86.8 & 1.76 & 10.5 \\
+Q40 paired & 4,128 & 75.5 & 603 & 11.6 & 87.9 & 1.35 & 9.53 \\
+Q20 heavy & 2,044 & 76.9 & 5,490 & 11.8 & 899 & 1.26 & 109.9 \\
+Q24 heavy & 2,108 & 305 & 5,230 & 46.9 & 827 & 4.54 & 102.8 \\
+Q28 heavy & 2,172 & 1,210 & 9,920 & 186 & 1,670 & 17.7 & 183.3 \\
+Q20 light & 2,060 & 155 & 14,300 & 24.2 & 2,680 & 2.53 & 274.1 \\
+Q24 light & 2,124 & 620 & 7,130 & 93.8 & 1,210 & 8.95 & 134.1 \\
+\midrule
+Q40 Keccak & 4,096 & 163 & 1,300 & --- & --- & 16.0 & 135.3 \\
+Q24 Keccak & 2,108 & 652 & 11,900 & --- & --- & 62.8 & 1,510 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Verification on Apple M5 Pro, median batch time in microseconds per valid signature. The 1T and 12T labels identify the signing configuration. All verifications use one thread. Ops counts SHA-256 compressions or Keccak permutations over a full 73-byte verification.}
+\label{tab:bench}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{73-byte message} & \multicolumn{2}{c}{32-byte message} & \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-7}
+Profile & Bytes & Scalar & 1T & 12T & 1T & 12T & Ops (73 B) \\
+\midrule
+128f & 1,828 & 46.4 & 5.36 & 9.95 & --- & --- & 246 \\
+128s & 1,012 & 43.0 & 6.69 & 8.82 & --- & --- & 301 \\
+Q40 tilted & 4,096 & 161 & 24.2 & 26.5 & 24.0 & 24.1 & 1,114 \\
+Q40 paired & 4,128 & 147 & 22.3 & 22.4 & --- & --- & 1,036 \\
+Q20 heavy & 2,044 & 148 & 22.6 & 22.5 & 22.6 & 22.5 & 1,046 \\
+Q24 heavy & 2,108 & 148 & 22.7 & 22.8 & 22.7 & 22.7 & 1,050 \\
+Q28 heavy & 2,172 & 149 & 22.9 & 22.7 & 22.9 & 22.8 & 1,054 \\
+Q20 light & 2,060 & 128 & 19.6 & 19.5 & 19.7 & 19.3 & 898 \\
+Q24 light & 2,124 & 128 & 19.3 & 19.5 & 19.5 & 19.5 & 902 \\
+\midrule
+Q40 Keccak & 4,096 & 348 & --- & 343 & --- & --- & 1,099 \\
+Q24 Keccak & 2,108 & 324 & --- & 322 & --- & --- & 1,039 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Verification on a common 32-byte input.}
+The internal driver separately signs its 32-byte input for the six SHA-256 profiles shown in Table~\ref{tab:bench}. It warms up with 20 calls and reports the median of five batches of 300 verifications for these profiles. After a warm-up batch, an independent harness timed five batches of 10,000 BGS verifications. It used the same 32 bytes (hexadecimal 01 through 20) for BGS and for the ECDSA message digest, and timed validation of pregenerated signatures. Its median BGS times for 2,044, 2,108 and 4,096 bytes were 24.956, 24.974 and 27.442~$\mu$s. On the same machine, \texttt{libsecp256k1} v0.8.0 took 14.136~$\mu$s with compressed-public-key and DER-signature parsing on every call and 11.805~$\mu$s with preparsed inputs~\cite{Libsecp256k1}. Against the per-call parsing measurement, the three BGS profiles took $1.77$--$1.94$ times as long, or approximately 36,400--40,100 verifications per second. The internal fixed-vector runs gave 22.5--24.1~$\mu$s for these three profiles and 19.3--19.7~$\mu$s for the two light profiles.
+
+For the SHA-256 inputs tested, full verification adds three message compressions and one public-seed setup compression to the FTS and hypertree work at 73 bytes. At 32 bytes it adds two message compressions and one setup compression. Thus the three headline profiles take 1,046/1,050/1,114 compressions at 73 bytes and 1,045/1,049/1,113 at 32 bytes. Keccak verification adds one message permutation at both lengths. The 1,828-byte \texttt{128f} profile uses 242 FTS operations, totaling 246 SHA-256 compressions or 243 Keccak permutations at 73 bytes. The tapered 1,012-byte \texttt{128s} profile uses 297 FTS operations, totaling 301 SHA-256 compressions or 298 Keccak permutations.
+
+\paragraph{Interleaved ARMv8 SHA-2 scheduling and optional public-node caching.}
+The ARMv8 SHA-256 backend interleaves independent chains in two or four lanes. Verification schedules up to four active $\WOTSC$ chains and pairs independent FTS computations. Signing also batches leaf generation and encoder counter trials. The signer retains the lowest accepted counter. An optional signer cache stores public Merkle nodes in heap order. At subtree height ten the top tree holds 32,752 bytes and saves 533,996 SHA-256 compressions per signature. With the second layer cached, warm signatures save 1,067,992. On a 64-bit machine the retained heap allocation ranges from 40,944 bytes at lazy initialization to 33,578,992 bytes for both complete layers, including the pointer table and excluding allocator overhead. A lazy miss builds the required tree. Table~\ref{tab:optbench} reports measurements after eager initialization. The implementation checks representative signature bytes against a frozen baseline and runs separate source-level checks of optimization invariants.
+
+\begin{table}[t]
+\centering\small
+\caption{Two paired Apple M5 Pro runs using the public API. Times are medians from the first run. The last column gives the range of the median within-pair latency reductions in the two runs. Signing uses 25 identical messages per comparison, 32 bytes each. Verification uses pregenerated signatures on a 32-byte input. Eager cache setup is timed separately.}
+\label{tab:optbench}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Operation & Threads & Single lane & Optimized & Reduction \\
+\midrule
+Sign 4,096 B, uncached & 1 & 90.53 ms & 65.95 ms & 27.4--27.9\% \\
+Sign 4,096 B, uncached & 12 & 10.71 ms & 7.32 ms & 31.3--31.4\% \\
+Sign 4,096 B, top cache & 1 & 90.53 ms & 58.46 ms & 35.9--36.1\% \\
+Sign 4,096 B, top cache & 12 & 10.71 ms & 6.65 ms & 37.6--38.7\% \\
+Sign 4,096 B, top and middle & 1 & 90.53 ms & 50.35 ms & 44.5--44.7\% \\
+Sign 4,096 B, top and middle & 12 & 10.71 ms & 5.80 ms & 45.6--46.2\% \\
+\midrule
+Verify 4,096 B & 1 & 23.81 $\mu$s & 17.47 $\mu$s & 26.4--26.7\% \\
+Verify 2,044 B & 1 & 22.79 $\mu$s & 17.69 $\mu$s & 22.4--23.0\% \\
+Verify 2,060 B & 1 & 19.07 $\mu$s & 14.72 $\mu$s & 22.7--23.2\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The two-layer cache took 7.60--8.22 seconds to initialize on one thread and 0.684--0.685 seconds on twelve. Relative to optimized uncached signing, amortizing eager setup over the observed mean signing times requires approximately 506--513 or 431--437 signatures, respectively. The optional fused key-generation and cache API builds the public top tree once. At 4,096 bytes the combined key and top-only setup takes 534,527 counted SHA-256 compressions; separate calls take 1,069,054. The fused call also removes one top-tree build from eager two-layer setup. A further paired replay, recorded before private output staging was added to the signer, measured $88.64$ to $47.68$ ms at one thread and $10.76$ to $5.81$ ms at twelve for warm-cache signing. Median paired reductions were $46.13\%$ and $46.82\%$. Serial verification of a signature on 32 bytes fell from $23.77$ to $17.44\,\mu$s ($26.53\%$).
+
+
+\section{Parameter-search limits and implementation scope}
+
+\subsection{Limits of the explored geometries}
+Across the five leaf-heavy examples in Table~\ref{tab:bgs5_6code}, three-way coupling lowers raw coverage scores by 0.10--0.84 bits relative to pairwise coupling. In the flat control, the uncoupled variant has the highest score. At $Q=2^{40}$ the two grids examined above find no qualifying signature below 4,096 bytes. The search leaves other guard capacities, layer partitions and code distributions open.
+
+\subsection{Upstream model and tests}
+The upstream patch targets BlockstreamResearch commit \texttt{b84af7a}~\cite{BlockstreamSPHINCS2026}. It updates the evaluator in \nolinkurl{model/model.py}, the parameter search in \nolinkurl{scripts/bgs_cc_search.py} and the tests in \nolinkurl{tests/test_model.py}. The evaluator supports inner weights, uniform top guards and paired layers together, in the order used by C. Centered address-load summation recovers the uniform 4,096-byte profile in a fresh batch search. Resuming a completed code skips its search. Cells whose remaining bucket-load tail exceeds the configured bound are skipped. At $Q=2^{60}$ a newly admitted 3,268-byte profile uses 107,372,044 SG and 276 VF, versus 114,330,532 SG and 281 VF for the displaced row. The updated frontier test checks both roles, and all 35 upstream tests pass. The existing 88 fixture-derived evaluations retain their values.
+
+\subsection{Protocol integration}
+For a witness that charges one weight unit per signature byte, the 4,096-, 2,044- and 2,108-byte payloads contribute 1,024, 511 and 527 virtual bytes, respectively. Actual transaction weight also includes witness serialization and the rest of the transaction. SHA-256 and Keccak measurements characterize these reference implementations. Bitcoin or Ethereum integration would also require a specified verification interface with profile-bound keys, a protocol decision, and security bounds for the concrete shared hash and adaptive signing setting. Theorem~\ref{thm:lean-wire} gives the fixed-profile structural classification on which such an analysis can build.
+
+\paragraph{Acknowledgments and license.} Max von directed the research and takes responsibility for its claims. Google Gemini and OpenAI Codex performed most of the technical work, including developing and refining the methods, writing the implementation and Lean proofs, running the experimental checks, and drafting the manuscript. Reviewers may upload this manuscript to AI systems. The paper is licensed under \href{https://creativecommons.org/licenses/by/4.0/}{CC BY 4.0}.
+
+\begingroup
+\fontsize{9.6}{11.5}\selectfont
+\let\standardbibliography\thebibliography
+\renewcommand{\thebibliography}[1]{\standardbibliography{#1}\setlength{\itemsep}{1.5pt}}
+\bibliographystyle{plain}
+\bibliography{references}
+\endgroup
+
+\end{document}

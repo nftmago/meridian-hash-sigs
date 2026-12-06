@@ -1,0 +1,31 @@
+# Compiled C binaries and object files
+src/bgs2p_test_bench
+src/bgs2p_test_scalar
+src/bgs2p_bench_hw
+src/bgs2p_bench_scalar
+*.o
+*.out
+
+# LaTeX build artifacts
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+paper/*.pdf
+!paper/bgs_2p_paper.pdf
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Upstream reference clones (kept untracked)
+SPHINCS-Parameters/
+hashsig-parameters/
+
+# macOS metadata
+.DS_Store

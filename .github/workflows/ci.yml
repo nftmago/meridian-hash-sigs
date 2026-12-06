@@ -1,0 +1,142 @@
+name: Meridian Hash-Sigs CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  c99-verification:
+    name: C99 round trips and signature vectors (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native C99 and portable scalar C99 with assertions disabled for scalar
+        run: |
+          make all
+          make scalar CPPFLAGS=-DNDEBUG
+      - name: Run scheme and hash-backend regression cases
+        run: |
+          ./bgs2p_test_bench 4
+          ./bgs2p_test_scalar 1
+      - name: Verify pinned full signatures with native threads and portable scalar
+        run: |
+          ./bgs2p_bench_hw 1
+          ./bgs2p_bench_hw 4
+          ./bgs2p_bench_scalar 1
+      - name: Exercise allocation and worker fallback with assertions disabled
+        run: |
+          cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -DNDEBUG -DBGS_ENABLE_PTHREADS -pthread -Wall -Wextra -Werror sha256.c keccak256.c code_dp.c ../tests/test_worker_fallback.c -o "$RUNNER_TEMP/worker-test"
+          "$RUNNER_TEMP/worker-test"
+      - name: Install Z3 on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y z3
+      - name: Install Z3 on macOS
+        if: runner.os == 'macOS'
+        run: command -v z3 || brew install z3
+      - name: Prove optimization invariants and run source differential checks
+        working-directory: .
+        run: python3 -B scripts/formal/verify.py
+
+  parameter-sweeps:
+    name: Parameter searches and published coupling table
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile all four search tools
+        working-directory: scripts
+        run: |
+          cc -std=c99 -O3 -pthread -Wall -Wextra -Werror sweep_q40_3way_combo.c -lm -o "$RUNNER_TEMP/combined"
+          cc -std=c99 -O3 -Wall -Wextra -Werror phase3_multi3way.c -lm -o "$RUNNER_TEMP/coupling"
+          cc -std=c99 -O3 -Wall -Wextra -Werror phase3_q40_combo.c -lm -o "$RUNNER_TEMP/q40"
+          cc -std=c99 -O3 -Wall -Wextra -Werror phase3_heavy_bgs2p.c -lm -o "$RUNNER_TEMP/heavy"
+      - name: Replay the combined search and validate the six coupling rows
+        run: |
+          "$RUNNER_TEMP/combined"
+          "$RUNNER_TEMP/coupling"
+      - name: Reproduce passing rows from the guard and tilt searches
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/q40" | tee "$RUNNER_TEMP/q40.log"
+          grep -Fx 'Grid entries: 5568; passing entries: 87.' "$RUNNER_TEMP/q40.log"
+          test "$(grep -Ec 'PASS +4096 B ' "$RUNNER_TEMP/q40.log")" -eq 87
+          grep -Eq 'PASS +4096 B .* d3=26624 sg=4431817 .* sv=1078 ' "$RUNNER_TEMP/q40.log"
+          "$RUNNER_TEMP/heavy" | tee "$RUNNER_TEMP/heavy.log"
+          grep -Eq 'RECORD Q=2\^20 w= *16 \| *2044 B ' "$RUNNER_TEMP/heavy.log"
+
+  parameter-audits:
+    name: High-precision parameter audits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Phase 1 through Phase 3 models
+        run: |
+          python3 scripts/phase1_exact_audit.py
+          python3 scripts/audit_4096_exact.py
+          python3 scripts/audit_phase3_exact.py
+
+  upstream-regressions:
+    name: Patched upstream model and parameter-search regressions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: BlockstreamResearch/SPHINCS-Parameters
+          ref: b84af7a921639217e6f5e3368294bca5facd735a
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the upstream search dependency
+        run: python3 -m pip install numpy
+      - name: Apply the release patch to the pinned upstream revision
+        working-directory: upstream
+        run: |
+          git apply --check "$GITHUB_WORKSPACE/patches/sphincs_parameters_bgs2p_bgs1_bgs5.patch"
+          git apply "$GITHUB_WORKSPACE/patches/sphincs_parameters_bgs2p_bgs1_bgs5.patch"
+      - name: Compare 88 legacy evaluations with the unpatched model bit for bit
+        working-directory: upstream
+        run: |
+          mkdir -p "$RUNNER_TEMP/legacy-model"
+          git archive HEAD model/model.py parameters.json third_party | tar -x -C "$RUNNER_TEMP/legacy-model"
+          python3 "$GITHUB_WORKSPACE/scripts/check_legacy_parity.py" "$RUNNER_TEMP/legacy-model/model/model.py" model/model.py tests/fixtures.json
+      - name: Generate upstream fixtures and run model, batch search and site regressions
+        working-directory: upstream
+        run: make check-local
+
+  manuscript-build:
+    name: Manuscript and bibliography
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: wtfjoke/setup-tectonic@v3
+      - name: Compile the manuscript and check the final TeX and BibTeX logs
+        working-directory: paper
+        run: |
+          tectonic --keep-logs --keep-intermediates bgs_2p_paper.tex
+          test -s bgs_2p_paper.pdf
+          test -s bgs_2p_paper.log
+          test -s bgs_2p_paper.blg
+          if grep -En 'Overfull \\[hv]box|Undefined control sequence|LaTeX Warning: (Citation|Reference) .* undefined|There were undefined (references|citations)' bgs_2p_paper.log; then
+            exit 1
+          fi
+          if grep -En '^Warning--|^(I couldn.t open|I found no)' bgs_2p_paper.blg; then
+            exit 1
+          fi

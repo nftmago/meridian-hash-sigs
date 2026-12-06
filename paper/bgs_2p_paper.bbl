@@ -1,0 +1,84 @@
+\begin{thebibliography}{10}
+
+\bibitem{AmbainisHamburgUnruh2019}
+Andris Ambainis, Mike Hamburg, and Dominique Unruh.
+\newblock Quantum security proofs using semi-classical oracles.
+\newblock In {\em Advances in Cryptology -- {CRYPTO} 2019}, volume 11693 of
+  {\em Lecture Notes in Computer Science}, pages 269--295. Springer, 2019.
+\newblock Full version: Cryptology ePrint Archive, Paper 2018/904.
+
+\bibitem{BIP360}
+Hunter Beast, Ethan Heilman, and Isabel~Foxen Duke.
+\newblock {BIP} 360: Pay-to-merkle-root ({P2MR}).
+\newblock
+  \href{https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki}{Bitcoin
+  Improvement Proposals}, 2024.
+\newblock Assigned 18 December 2024. P2MR revision consulted 4 December 2026.
+
+\bibitem{Libsecp256k1}
+{Bitcoin Core Developers}.
+\newblock \texttt{libsecp256k1} v0.8.0: Optimized {C} library for {EC}
+  operations on curve \texttt{secp256k1}.
+\newblock GitHub Release,
+  \url{https://github.com/bitcoin-core/secp256k1/releases/tag/v0.8.0}, 2026.
+
+\bibitem{BlockstreamSPHINCS2026}
+{BlockstreamResearch}.
+\newblock {SPHINCS-Parameters}: Parameter exploration for {Bitcoin} hash-based
+  signatures ({SHRINCS} / {W+C} / {BGS-CC}).
+\newblock GitHub repository, commit
+  \href{https://github.com/BlockstreamResearch/SPHINCS-Parameters/commit/b84af7a921639217e6f5e3368294bca5facd735a}{\texttt{b84af7a}},
+  December 2026.
+
+\bibitem{HulsingKudinov2022}
+Andreas H{\"u}lsing and Mikhail Kudinov.
+\newblock Recovering the tight security proof of {SPHINCS+}.
+\newblock In {\em Advances in Cryptology -- {ASIACRYPT} 2022}, volume 13794 of
+  {\em Lecture Notes in Computer Science}, pages 3--33. Springer, 2022.
+
+\bibitem{WOTSC2022}
+Andreas H{\"u}lsing, Mikhail Kudinov, Eyal Ronen, and Eylon Yogev.
+\newblock {SPHINCS+C}: Compressing {SPHINCS+} with (almost) no cost.
+\newblock In {\em 2023 {IEEE} Symposium on Security and Privacy ({S\&P})},
+  pages 1435--1453. IEEE, 2023.
+\newblock Cryptology ePrint Archive, Paper 2022/778 (June 2022).
+
+\bibitem{KudinovNick2025}
+Mikhail Kudinov and Jonas Nick.
+\newblock Hash-based signature schemes for {Bitcoin}.
+\newblock Cryptology {ePrint} Archive, Paper 2025/2203, December 2025.
+
+\bibitem{FIPS204}
+{National Institute of Standards and Technology}.
+\newblock Module-lattice-based digital signature standard.
+\newblock Federal Information Processing Standards Publication FIPS 204, U.S.
+  Department of Commerce, August 2024.
+
+\bibitem{FIPS205}
+{National Institute of Standards and Technology}.
+\newblock Stateless hash-based digital signature standard.
+\newblock Federal Information Processing Standards Publication FIPS 205, U.S.
+  Department of Commerce, August 2024.
+
+\bibitem{SHRINCS2025}
+Jonas Nick.
+\newblock {SHRINCS}: 324-byte stateful post-quantum signatures with static
+  backups.
+\newblock
+  \href{https://delvingbitcoin.org/t/shrincs-324-byte-stateful-post-quantum-signatures-with-static-backups/2158}{Delving
+  Bitcoin}, December 2025.
+
+\bibitem{RenYu2026}
+Chongxu Ren and Hongbo Yu.
+\newblock Shorter hash-based signatures via guarded sharing in a {DAG} model.
+\newblock Cryptology {ePrint} Archive, Paper 2026/2502, October 2026.
+
+\bibitem{Zhandry2019}
+Mark Zhandry.
+\newblock How to record quantum queries, and applications to quantum
+  indifferentiability.
+\newblock In {\em Advances in Cryptology -- {CRYPTO} 2019}, volume 11693 of
+  {\em Lecture Notes in Computer Science}, pages 239--268. Springer, 2019.
+\newblock Full version: Cryptology ePrint Archive, Paper 2018/276.
+
+\end{thebibliography}
